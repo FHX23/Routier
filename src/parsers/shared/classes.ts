@@ -24,6 +24,8 @@ export interface ClassMember {
   type?: string;
   /** Lista de parámetros sin paréntesis (métodos). */
   params?: string;
+  /** Anotación explícita de tipo de retorno (métodos). */
+  returnType?: string;
   /** Cuerpo con llaves (métodos). */
   body?: string;
 }
@@ -130,16 +132,19 @@ export function scanClassMembers(classBody: string): ClassMember[] {
       if (close === -1) break;
       const params = code.slice(i + 1, close);
       let j = skipWhitespace(code, close + 1);
+      let returnType: string | undefined;
       if (code[j] === ':') {
         // Tipo de retorno: avanzar hasta la llave del cuerpo en el nivel superior.
+        const typeStart = j + 1;
         let angle = 0;
         for (j++; j < code.length; j++) {
           const char = code[j];
           if (char === '<') angle++;
-          else if (char === '>') angle--;
+          else if (char === '>' && code[j - 1] !== '=') angle--;
           else if ((char === '(' || char === '[') || (char === '{' && angle > 0)) j = findMatching(code, j);
           else if ((char === '{' && angle === 0) || char === ';') break;
         }
+        returnType = code.slice(typeStart, j).trim() || undefined;
       }
       let body: string | undefined;
       if (code[j] === '{') {
@@ -149,7 +154,7 @@ export function scanClassMembers(classBody: string): ClassMember[] {
       } else {
         j = skipStatement(code, j) + 1;
       }
-      members.push({ kind: 'method', name, decorators, optional, params, body });
+      members.push({ kind: 'method', name, decorators, optional, params, returnType, body });
       i = j;
       continue;
     }

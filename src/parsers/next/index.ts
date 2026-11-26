@@ -1,8 +1,9 @@
 import fg from 'fast-glob';
 import path from 'node:path';
 import type { Endpoint, HttpMethod, MethodMetadata } from '../../types.js';
-import { findFunctionBody } from '../shared/code.js';
+import { findFunction, findFunctionBody } from '../shared/code.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
+import { inferFetchResponses, inferNodeResponses } from '../shared/response.js';
 import { SourceLoader } from '../shared/source.js';
 import { AuthDetector } from '../shared/auth.js';
 import { inferFetchBody, inferNodeBody } from '../shared/flow.js';
@@ -104,6 +105,7 @@ interface InferContext {
   auth: AuthDetector;
   routePath: string;
   router: 'app' | 'pages';
+  returnType?: string;
 }
 
 async function inferMetadata(handlerBody: string, method: HttpMethod, ctx: InferContext): Promise<MethodMetadata | undefined> {
@@ -133,6 +135,11 @@ async function inferMetadata(handlerBody: string, method: HttpMethod, ctx: Infer
       : await inferNodeBody(handlerBody, ['req', 'request'], flowCtx);
     applyBody(meta, body);
   }
+
+  const responses = ctx.router === 'app'
+    ? await inferFetchResponses(handlerBody, ctx.returnType, filePath, loader)
+    : await inferNodeResponses(handlerBody, [], ctx.returnType, filePath, loader);
+  if (responses) meta.responses = responses;
 
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
@@ -167,9 +174,11 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
       if (session) methodsMetadata.POST = { auth: session };
     } else {
       for (const method of methods) {
-        const body = findFunctionBody(code, localNameForMethod(code, method));
+        const localName = localNameForMethod(code, method);
+        const fn = findFunction(code, localName);
+        const body = fn?.body ?? findFunctionBody(code, localName);
         if (!body) continue;
-        const meta = await inferMetadata(body, method, { filePath: absolute, loader, auth, routePath, router: 'app' });
+        const meta = await inferMetadata(body, method, { filePath: absolute, loader, auth, routePath, router: 'app', returnType: fn?.returnType });
         if (meta) methodsMetadata[method] = meta;
       }
     }

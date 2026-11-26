@@ -1,6 +1,7 @@
 import type { GroupBy, SortMode } from './index.js';
 import type { Endpoint, GraphQLOperation, HttpMethod, MethodMetadata, ScanResult } from '../types.js';
-import { graphqlPathOf, parseOpenAPI } from '../generators/openapi.js';
+import { STATUS_DESCRIPTIONS, graphqlPathOf, parseOpenAPI } from '../generators/openapi.js';
+import { exampleFromSchema } from '../parsers/shared/examples.js';
 import { formFields, graphqlHeaders, graphqlTargetOf, queryParts, requestHeaders, variablesUsed, type GraphqlTarget, type QueryPart } from './request-parts.js';
 
 interface ExportOptions {
@@ -14,6 +15,7 @@ interface PostmanItem {
   name: string;
   item?: PostmanItem[];
   request?: unknown;
+  response?: unknown[];
 }
 
 interface RestRequest {
@@ -167,6 +169,30 @@ function postmanBody(meta: MethodMetadata | undefined) {
   return undefined;
 }
 
+function postmanResponses(meta: MethodMetadata | undefined, originalRequest: unknown): unknown[] | undefined {
+  const entries = Object.entries(meta?.responses ?? {}).sort(([a], [b]) => Number(a) - Number(b));
+  if (entries.length === 0) return undefined;
+
+  return entries.map(([codeStr, info]) => {
+    const code = Number(codeStr);
+    const status = STATUS_DESCRIPTIONS[code] ?? 'OK';
+    const name = info.description ?? `${code} ${status}`;
+    if (code === 204 || !info.schema) {
+      return { name, originalRequest, status, code, header: [], body: '' };
+    }
+    const example = exampleFromSchema(info.schema);
+    return {
+      name,
+      originalRequest,
+      status,
+      code,
+      _postman_previewlanguage: 'json',
+      header: [{ key: 'Content-Type', value: 'application/json' }],
+      body: JSON.stringify(example ?? {}, null, 2),
+    };
+  });
+}
+
 function restToItem(request: RestRequest, baseUrl: string): PostmanItem {
   const meta = request.endpoint.methodsMetadata?.[request.method];
   const headers = requestHeaders(meta, 'postman').map((header) => ({
@@ -176,15 +202,18 @@ function restToItem(request: RestRequest, baseUrl: string): PostmanItem {
     ...(header.disabled ? { disabled: true } : {}),
   }));
   const body = postmanBody(meta);
+  const reqObj = {
+    method: request.method,
+    header: headers,
+    body,
+    url: buildPostmanUrl(baseUrl, request.endpoint.path, queryParts(meta)),
+  };
+  const response = postmanResponses(meta, reqObj);
 
   return {
     name: `${request.method} ${request.endpoint.path}`,
-    request: {
-      method: request.method,
-      header: headers,
-      body,
-      url: buildPostmanUrl(baseUrl, request.endpoint.path, queryParts(meta)),
-    },
+    request: reqObj,
+    ...(response ? { response } : {}),
   };
 }
 

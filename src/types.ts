@@ -37,6 +37,14 @@ export type AuthRequirement =
 /** Tipo de contenido del body de una request. */
 export type BodyContentType = 'application/json' | 'multipart/form-data' | 'text/plain';
 
+/** Respuesta documentada para un código de estado HTTP concreto. */
+export interface ResponseMetadata {
+  /** Descripción explícita de la respuesta (p. ej. desde decoradores `@Api*Response`). */
+  description?: string;
+  /** Schema JSON del cuerpo de la respuesta (omitido en respuestas vacías como `204`). */
+  schema?: JsonSchema;
+}
+
 export interface MethodMetadata {
   /** Autenticación requerida (Bearer o sesión por cookie). */
   auth?: AuthRequirement;
@@ -52,6 +60,8 @@ export interface MethodMetadata {
   bodySchema?: JsonSchema;
   /** Tipo de contenido del body (por defecto JSON). */
   bodyContentType?: BodyContentType;
+  /** Respuestas inferidas por código HTTP (`200`, `201`, `204`, `400`...). */
+  responses?: Record<number, ResponseMetadata>;
 }
 
 export interface Endpoint {

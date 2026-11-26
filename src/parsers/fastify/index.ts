@@ -245,6 +245,7 @@ async function metadataFromSchema(schemaText: string | undefined, info: FileInfo
   applyQuerySchema(meta, validator?.query);
   const headers = (validator?.headers ?? []).map((name) => (name.toLowerCase() === 'authorization' ? 'Authorization' : name));
   if (headers.length > 0) meta.headers = headers;
+  if (validator?.responses) meta.responses = validator.responses;
   return meta;
 }
 
@@ -264,6 +265,9 @@ function mergeMetadata(base: MethodMetadata | undefined, extra: MethodMetadata):
     merged.body = extra.body;
     merged.bodySchema = extra.bodySchema;
     merged.bodyContentType = extra.bodyContentType;
+  }
+  if (base?.responses || extra.responses) {
+    merged.responses = { ...base?.responses, ...extra.responses };
   }
   return Object.keys(merged).length > 0 ? merged : undefined;
 }

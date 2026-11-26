@@ -1,7 +1,21 @@
-import type { AuthRequirement, BodyContentType, Endpoint, GraphQLOperation, HttpMethod, JsonSchema, MethodMetadata, ScanResult } from '../types.js';
+import type { AuthRequirement, BodyContentType, Endpoint, GraphQLOperation, HttpMethod, JsonSchema, MethodMetadata, ResponseMetadata, ScanResult } from '../types.js';
 import { exampleFromSchema } from '../parsers/shared/examples.js';
 
 export const DEFAULT_GRAPHQL_PATH = '/api/graphql';
+
+export const STATUS_DESCRIPTIONS: Record<number, string> = {
+  200: 'Successful response',
+  201: 'Created',
+  202: 'Accepted',
+  204: 'No content',
+  400: 'Bad request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not found',
+  409: 'Conflict',
+  422: 'Unprocessable entity',
+  500: 'Internal server error',
+};
 
 export interface OpenAPIOptions {
   baseUrl: string;
@@ -140,10 +154,42 @@ function buildRestOperation(endpoint: Endpoint, method: HttpMethod, openapiPath:
     operation.requestBody = buildRequestBody(meta);
   }
 
-  operation.responses = { '200': { description: 'Successful response' } };
-  if (requiresAuth) operation.responses['401'] = { description: 'Unauthorized' };
+  operation.responses = buildOperationResponses(meta, requiresAuth);
 
   return operation;
+}
+
+function buildOperationResponses(meta: MethodMetadata | undefined, requiresAuth: boolean) {
+  const responses: Record<string, any> = {};
+  const entries = Object.entries(meta?.responses ?? {}).sort(([a], [b]) => Number(a) - Number(b));
+
+  for (const [codeStr, info] of entries) {
+    const code = Number(codeStr);
+    const description = info.description ?? STATUS_DESCRIPTIONS[code] ?? 'Response';
+    if (code === 204 || !info.schema) {
+      responses[String(code)] = { description };
+      continue;
+    }
+    const schema = publicSchema(info.schema);
+    const example = exampleFromSchema(info.schema);
+    responses[String(code)] = {
+      description,
+      content: {
+        'application/json': {
+          schema,
+          ...(example !== undefined && example !== null ? { example } : {}),
+        },
+      },
+    };
+  }
+
+  if (!Object.keys(responses).some((code) => code.startsWith('2'))) {
+    responses['200'] = { description: STATUS_DESCRIPTIONS[200] };
+  }
+  if (requiresAuth && !responses['401']) {
+    responses['401'] = { description: STATUS_DESCRIPTIONS[401] };
+  }
+  return responses;
 }
 
 function buildGraphQLPathItem(operations: GraphQLOperation[], endpoint: Endpoint | undefined, security: SecurityRegistry) {
@@ -313,6 +359,28 @@ function metadataFromOperation(operation: any, schemes: Record<string, any>): Me
     if (media.example !== undefined) meta.body = JSON.stringify(media.example, null, 2);
     if (media.schema && contentType !== 'text/plain') meta.bodySchema = media.schema as JsonSchema;
   }
+
+  const rawResponses = operation.responses ?? {};
+  const hasNonDefault2xx = Object.keys(rawResponses).some((code) => code.startsWith('2') && code !== '200');
+  const responses: Record<number, ResponseMetadata> = {};
+  for (const [codeStr, resp] of Object.entries<any>(rawResponses)) {
+    const code = Number(codeStr);
+    if (!Number.isFinite(code)) continue;
+    const jsonMedia = resp?.content?.['application/json'];
+    const hasSchema = Boolean(jsonMedia?.schema);
+    const defaultDesc = STATUS_DESCRIPTIONS[code];
+    const customDesc = typeof resp?.description === 'string' && resp.description !== defaultDesc ? resp.description : undefined;
+
+    // Ignorar el 200 y 401 genéricos por defecto para preservar un roundtrip idéntico cuando no hubo inferencia.
+    if (!hasSchema && !customDesc && (code === 401 || (code === 200 && !hasNonDefault2xx))) continue;
+    if (code === 200 && !hasSchema && !customDesc) continue;
+
+    responses[code] = {
+      ...(customDesc ? { description: customDesc } : {}),
+      ...(hasSchema ? { schema: jsonMedia.schema as JsonSchema } : {}),
+    };
+  }
+  if (Object.keys(responses).length > 0) meta.responses = responses;
 
   return Object.keys(meta).length > 0 ? meta : undefined;
 }

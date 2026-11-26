@@ -1,4 +1,4 @@
-import type { JsonSchema } from '../../types.js';
+import type { JsonSchema, ResponseMetadata } from '../../types.js';
 import { findMatching, objectLiteralProps, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
 import { interpretExpression, parseChain, readExpression, type Segment } from './zod.js';
@@ -737,11 +737,18 @@ export interface ValidatorObject {
   /** Schema de la query (propiedades y obligatorios). */
   query?: JsonSchema;
   headers?: string[];
+  responses?: Record<number, ResponseMetadata>;
+}
+
+function parseResponseStatusKey(key: string): number | null {
+  if (/^\d{3}$/.test(key)) return Number(key);
+  if (/^[245]xx$/i.test(key)) return Number(key[0]) * 100;
+  return null;
 }
 
 /**
- * Objeto validador `{ body, query, params }` (celebrate, validate(schema) de boilerplates,
- * schema de ruta de Fastify): devuelve el schema del body y las claves de la query.
+ * Objeto validador `{ body, query, params, response }` (celebrate, validate(schema) de boilerplates,
+ * schema de ruta de Fastify): devuelve los schemas de entrada y de respuesta por código HTTP.
  */
 export async function interpretValidatorObject(text: string, filePath: string, loader: SourceLoader): Promise<ValidatorObject | null> {
   const resolved = await resolveExpression(text, filePath, loader);
@@ -751,7 +758,8 @@ export async function interpretValidatorObject(text: string, filePath: string, l
   const bodyText = pick('body');
   const queryText = pick('query', 'querystring');
   const headersText = pick('headers');
-  if (!bodyText && !queryText && !headersText) return null;
+  const responseText = pick('response', 'responses');
+  if (!bodyText && !queryText && !headersText && !responseText) return null;
 
   const result: ValidatorObject = {};
   if (bodyText) result.body = (await interpretSchema(bodyText, resolved.filePath, loader)) ?? undefined;
@@ -760,5 +768,24 @@ export async function interpretValidatorObject(text: string, filePath: string, l
     if (schema?.properties) result.query = schema;
   }
   if (headersText) result.headers = Object.keys((await interpretSchema(headersText, resolved.filePath, loader))?.properties ?? {});
+  if (responseText) {
+    const resolvedResp = await resolveExpression(responseText, resolved.filePath, loader);
+    if (resolvedResp?.text.trim().startsWith('{')) {
+      const responses: Record<number, ResponseMetadata> = {};
+      for (const [statusKey, schemaExpr] of objectLiteralProps(resolvedResp.text.trim())) {
+        const code = parseResponseStatusKey(statusKey);
+        if (code === null) continue;
+        if (code === 204) {
+          responses[204] = {};
+          continue;
+        }
+        const schema = await interpretSchema(schemaExpr, resolvedResp.filePath, loader);
+        if (schema && (schema.type || schema.properties || schema.enum || schema.anyOf)) {
+          responses[code] = { schema };
+        }
+      }
+      if (Object.keys(responses).length > 0) result.responses = responses;
+    }
+  }
   return result;
 }

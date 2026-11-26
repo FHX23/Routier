@@ -372,14 +372,43 @@ export function findTopLevelChar(text: string, char: string): number {
 
 export interface FunctionInfo {
   params: ParamInfo[];
+  returnType?: string;
   body: string;
 }
 
 function functionAt(code: string, parenIndex: number): FunctionInfo | null {
   const close = findMatching(code, parenIndex);
   if (close === -1) return null;
+  const afterParams = skipWhitespace(code, close + 1);
+  let returnType: string | undefined;
+  if (code[afterParams] === ':') {
+    const end = skipReturnType(code, afterParams);
+    returnType = code.slice(afterParams + 1, end).trim() || undefined;
+  }
   const body = extractBodyAfterParams(code, parenIndex);
-  return body === null ? null : { params: parseParams(code.slice(parenIndex + 1, close)), body };
+  return body === null ? null : { params: parseParams(code.slice(parenIndex + 1, close)), returnType, body };
+}
+
+/** Extrae parámetros, tipo de retorno y cuerpo de una función en línea (`(req, res): T => {...}`). */
+export function functionFromExpression(code: string, start = 0): FunctionInfo | null {
+  let i = skipWhitespace(code, start);
+  if (code.startsWith('async', i) && !/[\w$]/.test(code[i + 5] ?? '')) {
+    i = skipWhitespace(code, i + 5);
+  }
+  if (code.startsWith('function', i)) {
+    const paren = code.indexOf('(', i);
+    return paren === -1 ? null : functionAt(code, paren);
+  }
+  if (code[i] === '(') {
+    return functionAt(code, i);
+  }
+  const single = /^([\w$]+)\s*=>/.exec(code.slice(i));
+  if (single) {
+    const body = bodyFromFunctionExpression(code, i);
+    return body === null ? null : { params: [{ name: single[1] }], body };
+  }
+  const body = bodyFromFunctionExpression(code, start);
+  return body === null ? null : { params: [], body };
 }
 
 /**

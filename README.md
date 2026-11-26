@@ -7,7 +7,7 @@
 
 **Routier** scans the source code of your API and generates ready-to-import **OpenAPI 3**, **Postman** and **Insomnia** collections — no decorators, annotations or running server required.
 
-It supports **Next.js** (App Router and Pages Router), **Express**, **Fastify**, **NestJS** and **GraphQL** schemas, and infers authentication (Bearer tokens and cookie sessions), query parameters and request bodies from your Zod, Joi, Yup, Valibot, TypeBox and JSON Schema validators, DTOs, TypeScript types or simply from the fields your handlers read.
+It supports **Next.js** (App Router and Pages Router), **Express**, **Fastify**, **NestJS** and **GraphQL** schemas, and infers authentication (Bearer tokens and cookie sessions), query parameters, request bodies and response schemas from your Zod, Joi, Yup, Valibot, TypeBox and JSON Schema validators, DTOs, TypeScript types or simply from your handlers.
 
 [Leer en español](./README.es.md)
 
@@ -74,13 +74,13 @@ The collections include a `baseUrl` variable, a `token` variable for requests th
 
 The framework is detected from your `package.json`. Use `--framework` to force one.
 
-| | Routes | Auth & headers | Query params | Request body |
-| --- | --- | --- | --- | --- |
-| **Next.js** | `app/**/route.ts` handlers, `pages/api/**` (methods inferred from `req.method` checks), route groups, dynamic and catch-all segments, `export { handler as GET }`, `export const { GET, POST } = handlers` | sessions from next-auth (`auth()`, `getServerSession`), better-auth, Clerk, Supabase and Lucia, also through helper functions and `middleware.ts`/`proxy.ts`; `req.headers.get()`, `headers()` | `searchParams.get()`, `req.query` | `await req.json()` validated with Zod, Yup or Valibot, typed (`as T`, `: T`), destructured or passed to server actions; `formData()` (multipart) and `text()` |
-| **Express** | `app.get()`, `router.post()`, `router.route('/x').get().post()`, nested `app.use('/prefix', router)` across ESM and CommonJS files, chained anonymous routers (`Router().use(...)`) and routes mounted from arrays | auth middlewares (`requireAuth`, `passport.authenticate`, `auth.optional`…), `req.session`, `req.get()`, `req.header()` | `req.query`, also when passed to services | validator middlewares with Zod, Joi, Yup or Valibot (`validate({ body, query })`), `req.body` usage, multer uploads |
-| **Fastify** | `fastify.get()`, `fastify.route({ method, url })`, `register(plugin, { prefix })`, inline plugins, `@fastify/autoload` (including `autohooks`) | `onRequest` / `preHandler` hooks, `addHook` with auth functions or session checks | `schema.querystring`, `request.query` | `schema.body` with JSON Schema, TypeBox, Zod, Joi, Yup or Valibot; multipart uploads |
-| **NestJS** | `@Controller` + `@Get/@Post/…`, `setGlobalPrefix` (also from configuration defaults and with `exclude`), URI versioning and `@Version` | `@UseGuards(AuthGuard)`, `@ApiBearerAuth`, `@Public()` opt-out, `consumer.apply(AuthMiddleware).forRoutes(...)`, `@Headers('x')` | `@Query('x')`, `@Query() dto`, `@Query() query` followed into services | `@Body() dto` with class-validator DTOs, `PartialType`/`PickType`/`OmitType`, `ZodValidationPipe`, `FileInterceptor` uploads |
-| **GraphQL** | `.graphql` / `.gql` files and static `gql` / `typeDefs` templates, `extend type`, custom root types | — | — | variables generated for scalars, enums and input objects |
+| | Routes | Auth & headers | Query params | Request body | Responses |
+| --- | --- | --- | --- | --- | --- |
+| **Next.js** | `app/**/route.ts` handlers, `pages/api/**` (methods inferred from `req.method` checks), route groups, dynamic and catch-all segments, `export { handler as GET }`, `export const { GET, POST } = handlers` | sessions from next-auth (`auth()`, `getServerSession`), better-auth, Clerk, Supabase and Lucia, also through helper functions and `middleware.ts`/`proxy.ts`; `req.headers.get()`, `headers()` | `searchParams.get()`, `req.query` | `await req.json()` validated with Zod, Yup or Valibot, typed (`as T`, `: T`), destructured or passed to server actions; `formData()` (multipart) and `text()` | `NextResponse<T>` return types, `NextResponse.json()` / `Response.json()` status codes and typed/literal payloads, `204` responses |
+| **Express** | `app.get()`, `router.post()`, `router.route('/x').get().post()`, nested `app.use('/prefix', router)` across ESM and CommonJS files, chained anonymous routers (`Router().use(...)`) and routes mounted from arrays | auth middlewares (`requireAuth`, `passport.authenticate`, `auth.optional`…), `req.session`, `req.get()`, `req.header()` | `req.query`, also when passed to services | validator middlewares with Zod, Joi, Yup or Valibot (`validate({ body, query })`), `req.body` usage, multer uploads | `Response<T>` generics, `res.status(code).json()`, literal JSON objects, `res.sendStatus()` |
+| **Fastify** | `fastify.get()`, `fastify.route({ method, url })`, `register(plugin, { prefix })`, inline plugins, `@fastify/autoload` (including `autohooks`) | `onRequest` / `preHandler` hooks, `addHook` with auth functions or session checks | `schema.querystring`, `request.query` | `schema.body` with JSON Schema, TypeBox, Zod, Joi, Yup or Valibot; multipart uploads | `schema.response` (`200`, `201`, `2xx`, `400`…), `reply.code()` / `reply.status()` |
+| **NestJS** | `@Controller` + `@Get/@Post/…`, `setGlobalPrefix` (also from configuration defaults and with `exclude`), URI versioning and `@Version` | `@UseGuards(AuthGuard)`, `@ApiBearerAuth`, `@Public()` opt-out, `consumer.apply(AuthMiddleware).forRoutes(...)`, `@Headers('x')` | `@Query('x')`, `@Query() dto`, `@Query() query` followed into services | `@Body() dto` with class-validator DTOs, `PartialType`/`PickType`/`OmitType`, `ZodValidationPipe`, `FileInterceptor` uploads | `@Api*Response` / `@ApiResponse`, `@HttpCode`, controller return types (`Promise<Dto>`) |
+| **GraphQL** | `.graphql` / `.gql` files and static `gql` / `typeDefs` templates, `extend type`, custom root types | — | — | variables generated for scalars, enums and input objects | selection sets built from schema return types |
 
 Zod support covers Zod 3 and 4 (including named imports such as `import { object, string } from 'zod'`): nested objects, arrays, enums, literals, unions, records, `z.email()`/`z.uuid()`/`z.url()`, `.optional()`, `.nullable()`, `.default()`, `.extend()`, `.pick()`, `.omit()`, `.partial()`, and schemas imported from other files (relative paths, `tsconfig.json` `paths`/`baseUrl` aliases and `@/`). Joi (`Joi.object().keys(...)`), Yup (`yup.object({...})`, named imports and `InferType<typeof schema>`), Valibot (`v.object({...})`, `v.pipe(...)`, `v.parse(...)` and `v.InferInput<typeof schema>`) and TypeBox (`Type.Object(...)`, `Static<typeof schema>`) are interpreted too, as are TypeScript types such as `Partial<Omit<T, 'id'>>`, `z.infer<typeof schema>` and Prisma enums.
 
@@ -208,7 +208,7 @@ If Routier misses a pattern you use, please [open an issue](https://github.com/F
 - [x] Express, Fastify and NestJS
 - [x] Joi and TypeBox schemas, cookie sessions and bodies without validation libraries
 - [x] Yup and Valibot schemas
-- [ ] Response schemas
+- [x] Response schemas
 - [ ] GitHub Action that keeps collections up to date and reports API changes in pull requests
 
 ## Contributing

@@ -1,13 +1,17 @@
-import type { AuthRequirement, HttpMethod, JsonSchema, MethodMetadata } from '../../types.js';
+import type { AuthRequirement, HttpMethod, JsonSchema, MethodMetadata, ResponseMetadata } from '../../types.js';
 import {
   bodyFromFunctionExpression,
+  findFunction,
   findFunctionBody,
   findMethodBody,
+  functionFromExpression,
   parseImports,
   resolveExportedLocal,
   splitTopLevel,
+  type FunctionInfo,
 } from './code.js';
 import { inferHeaders, inferQueryParams } from './request.js';
+import { inferNodeResponses } from './response.js';
 import type { SourceLoader } from './source.js';
 import type { AuthDetector } from './auth.js';
 import { firstParamName, inferNodeBody, inferTrackedQuery, type RequestBodyInference } from './flow.js';
@@ -32,39 +36,53 @@ export interface HandlerContext {
   loader: SourceLoader;
 }
 
-/** Resuelve un identificador (`create`, `usersController.create`) a un cuerpo de función, siguiendo imports. */
-export async function resolveHandlerBody(expression: string, ctx: HandlerContext, depth = 0): Promise<string | null> {
+/** Resuelve un handler (en línea, local o importado) junto con sus parámetros y tipo de retorno. */
+export async function resolveHandlerFunction(expression: string, ctx: HandlerContext, depth = 0): Promise<(FunctionInfo & { filePath: string }) | null> {
   const text = expression.trim();
   if (depth > 3 || !text) return null;
 
-  const inline = /^(async\b|function\b|\(|[\w$]+\s*=>)/.test(text) ? bodyFromFunctionExpression(text) : null;
-  if (inline) return inline;
+  if (/^(async\b|function\b|\(|[\w$]+\s*=>)/.test(text)) {
+    const inline = functionFromExpression(text);
+    return inline ? { ...inline, filePath: ctx.filePath } : null;
+  }
 
   const code = await ctx.loader.load(ctx.filePath);
   if (code === null) return null;
 
   const member = /^([\w$]+)\s*\.\s*([\w$]+)(?:\s*\.\s*bind\s*\([^)]*\))?$/.exec(text);
   const plain = /^([\w$]+)$/.exec(text);
-  if (!member && !plain) return null;
+  if (!member && !plain) {
+    const wrapped = bodyFromFunctionExpression(text);
+    return wrapped ? { params: [], body: wrapped, filePath: ctx.filePath } : null;
+  }
 
   const objectName = member ? member[1] : null;
   const functionName = member ? member[2] : plain![1];
 
-  // Mismo archivo: función, método de clase u objeto literal.
-  const local = objectName ? findMethodBody(code, functionName) : findFunctionBody(code, functionName);
-  if (local) return local;
+  const localFn = findFunction(code, functionName);
+  if (localFn && (!objectName || !parseImports(code).has(objectName))) {
+    return { ...localFn, filePath: ctx.filePath };
+  }
+  const localBody = objectName ? findMethodBody(code, functionName) : findFunctionBody(code, functionName);
+  if (localBody && (!objectName || !parseImports(code).has(objectName))) {
+    return { params: [], body: localBody, filePath: ctx.filePath };
+  }
 
   const imports = parseImports(code);
   const binding = imports.get(objectName ?? functionName);
   if (!binding) {
-    // `const controller = new UsersController()` con la clase importada.
     if (objectName) {
       const instance = new RegExp(`(?:const|let|var)\\s+${objectName.replace(/\$/g, '\\$')}\\s*=\\s*new\\s+([\\w$]+)`).exec(code);
       if (instance) {
         const classBinding = imports.get(instance[1]);
         const target = classBinding ? ctx.loader.resolve(ctx.filePath, classBinding.specifier) : null;
         const targetCode = target ? await ctx.loader.load(target) : null;
-        if (targetCode) return findMethodBody(targetCode, functionName);
+        if (target && targetCode) {
+          const fn = findFunction(targetCode, functionName);
+          if (fn) return { ...fn, filePath: target };
+          const methodBody = findMethodBody(targetCode, functionName);
+          if (methodBody) return { params: [], body: methodBody, filePath: target };
+        }
       }
     }
     return null;
@@ -74,11 +92,18 @@ export async function resolveHandlerBody(expression: string, ctx: HandlerContext
   const targetCode = target ? await ctx.loader.load(target) : null;
   if (!target || !targetCode) return null;
 
-  if (objectName) {
-    return findFunctionBody(targetCode, functionName) ?? findMethodBody(targetCode, functionName);
-  }
-  const exported = binding.imported === '*' ? functionName : resolveExportedLocal(targetCode, binding.imported) ?? functionName;
-  return findFunctionBody(targetCode, exported) ?? findMethodBody(targetCode, exported);
+  const lookup = objectName
+    ? functionName
+    : (binding.imported === '*' ? functionName : resolveExportedLocal(targetCode, binding.imported) ?? functionName);
+  const fn = findFunction(targetCode, lookup);
+  if (fn) return { ...fn, filePath: target };
+  const fallbackBody = findFunctionBody(targetCode, lookup) ?? findMethodBody(targetCode, lookup);
+  return fallbackBody ? { params: [], body: fallbackBody, filePath: target } : null;
+}
+
+/** Resuelve un identificador (`create`, `usersController.create`) a un cuerpo de función, siguiendo imports. */
+export async function resolveHandlerBody(expression: string, ctx: HandlerContext, depth = 0): Promise<string | null> {
+  return (await resolveHandlerFunction(expression, ctx, depth))?.body ?? null;
 }
 
 /**
@@ -92,7 +117,7 @@ async function validatorFromCall(expression: string, ctx: HandlerContext): Promi
     const text = arg.trim();
     if (!text || /^['"`]/.test(text) || /^(async\b|function\b|\()/.test(text)) continue;
     const object = await interpretValidatorObject(text, ctx.filePath, ctx.loader);
-    if (object?.body || object?.query) return object;
+    if (object?.body || object?.query || object?.responses) return object;
     const schema = await interpretSchema(text, ctx.filePath, ctx.loader);
     if (schema?.properties) return { body: schema };
   }
@@ -128,6 +153,7 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
   let auth = options.inheritedAuth;
   let validated: JsonSchema | undefined;
   let querySchema: JsonSchema | undefined;
+  let responses: Record<number, ResponseMetadata> | undefined;
   let usage: RequestBodyInference | null = null;
   let files: Record<string, JsonSchema> | null = null;
 
@@ -148,15 +174,18 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
     }
     if (isMiddleware) files ??= multerFields(handler);
 
-    if (isMiddleware && (!validated || !querySchema)) {
+    if (isMiddleware && (!validated || !querySchema || !responses)) {
       const validator = await validatorFromCall(handler, options);
       if (validator?.body && isBodyMethod) validated ??= validator.body;
       querySchema ??= validator?.query;
+      responses ??= validator?.responses;
     }
 
-    const handlerBody = await resolveHandlerBody(handler, options);
-    if (!handlerBody) continue;
-    const requestNames = [...new Set([firstParamName(handler.trim()) ?? 'req', 'req', 'request'])];
+    const resolvedFn = await resolveHandlerFunction(handler, options);
+    if (!resolvedFn) continue;
+    const handlerBody = resolvedFn.body;
+    const handlerCtx = { filePath: resolvedFn.filePath, loader: options.loader };
+    const requestNames = [...new Set([resolvedFn.params[0]?.name ?? firstParamName(handler.trim()) ?? 'req', 'req', 'request'])];
     // @fastify/multipart: request.file() / files() / parts(); multer: req.file / req.files
     if (isBodyMethod && /\b(?:req|request)\s*\.\s*(?:file|files|parts|saveRequestFiles)\s*\(/.test(handlerBody)) {
       files ??= { file: { type: 'string', format: 'binary' } };
@@ -166,15 +195,19 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
       if (!headers.includes(header)) headers.push(header);
     }
     inferQueryParams(handlerBody).forEach(addQuery);
-    (await inferTrackedQuery(handlerBody, requestNames.map((name) => ({ expr: `${name}.query`, path: [] })), options)).forEach(addQuery);
+    (await inferTrackedQuery(handlerBody, requestNames.map((name) => ({ expr: `${name}.query`, path: [] })), handlerCtx)).forEach(addQuery);
 
     if (!isMiddleware && options.authDetector && (!auth || auth.type === 'bearer' && auth.optional)) {
-      const session = await options.authDetector.sessionRequirement(handlerBody, options.filePath);
+      const session = await options.authDetector.sessionRequirement(handlerBody, resolvedFn.filePath);
       if (session) auth = session;
     }
     if (isBodyMethod && !validated && (!usage || usage.source === 'usage')) {
-      const inferred = await inferNodeBody(handlerBody, requestNames, options);
+      const inferred = await inferNodeBody(handlerBody, requestNames, handlerCtx);
       if (inferred && (!usage || inferred.source !== 'usage')) usage = inferred;
+    }
+    if (!isMiddleware) {
+      const inferredResponses = await inferNodeResponses(handlerBody, resolvedFn.params, resolvedFn.returnType, resolvedFn.filePath, options.loader);
+      if (inferredResponses) responses = { ...inferredResponses, ...responses };
     }
   }
 
@@ -186,6 +219,7 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
   if (headers.length > 0) meta.headers = headers;
   if (query.length > 0) meta.query = query;
   applyQuerySchema(meta, querySchema);
+  if (responses && Object.keys(responses).length > 0) meta.responses = responses;
 
   if (isBodyMethod) {
     if (files) {

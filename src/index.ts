@@ -23,6 +23,7 @@ export type {
   HttpMethod,
   JsonSchema,
   MethodMetadata,
+  ResponseMetadata,
   RouterType,
   RoutierConfig,
   ScanOptions,

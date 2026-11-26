@@ -1,6 +1,6 @@
 import fg from 'fast-glob';
 import path from 'node:path';
-import type { Endpoint, HttpMethod, JsonSchema, MethodMetadata } from '../../types.js';
+import type { Endpoint, HttpMethod, JsonSchema, MethodMetadata, ResponseMetadata } from '../../types.js';
 import type { AdapterOptions, AdapterResult } from '../index.js';
 import { findMatching, objectLiteralProps, parseLiteralValue, parseStringLiteral, splitTopLevel } from '../shared/code.js';
 import {
@@ -15,6 +15,8 @@ import { isAuthMiddleware, normalizeRoutePath, routeParamsOf } from '../shared/h
 import { inferTrackedQuery, trackValue } from '../shared/flow.js';
 import { applyBody, applyQuerySchema } from '../shared/metadata.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
+import { unwrapReturnType } from '../shared/response.js';
+import { interpretSchema } from '../shared/schemas.js';
 import { SourceLoader } from '../shared/source.js';
 import { inferZodBody, resolveSchemaByName } from '../shared/zod.js';
 import { SOURCE_IGNORE } from '../express/index.js';
@@ -213,6 +215,101 @@ function zodPipeSchemaName(text: string): string | null {
   return /ZodValidationPipe\s*\(\s*([\w$]+)\s*\)/.exec(text)?.[1] ?? null;
 }
 
+const HTTP_STATUS_CODES: Record<string, number> = {
+  OK: 200,
+  CREATED: 201,
+  ACCEPTED: 202,
+  NO_CONTENT: 204,
+  BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  UNPROCESSABLE_ENTITY: 422,
+  INTERNAL_SERVER_ERROR: 500,
+};
+
+const SWAGGER_RESPONSE_DECORATORS: Record<string, number> = {
+  ApiOkResponse: 200,
+  ApiCreatedResponse: 201,
+  ApiAcceptedResponse: 202,
+  ApiNoContentResponse: 204,
+  ApiBadRequestResponse: 400,
+  ApiUnauthorizedResponse: 401,
+  ApiForbiddenResponse: 403,
+  ApiNotFoundResponse: 404,
+  ApiConflictResponse: 409,
+  ApiUnprocessableEntityResponse: 422,
+  ApiInternalServerErrorResponse: 500,
+};
+
+function parseStatusExpr(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d{3}$/.test(trimmed)) return Number(trimmed);
+  const named = /HttpStatus\s*\.\s*([A-Z_]+)/.exec(trimmed)?.[1];
+  return named ? (HTTP_STATUS_CODES[named] ?? null) : null;
+}
+
+async function inferNestResponses(
+  member: ClassMember,
+  filePath: string,
+  loader: SourceLoader,
+): Promise<Record<number, ResponseMetadata> | undefined> {
+  const responses: Record<number, ResponseMetadata> = {};
+  const ctx = { filePath, loader, depth: 0 };
+
+  const httpCodeDec = member.decorators.find((decorator) => decorator.name === 'HttpCode');
+  const explicitHttpCode = httpCodeDec ? parseStatusExpr(splitTopLevel(httpCodeDec.args)[0]) : null;
+  if (explicitHttpCode && explicitHttpCode !== 200) {
+    responses[explicitHttpCode] = {};
+  }
+
+  for (const decorator of member.decorators) {
+    const fixedStatus = SWAGGER_RESPONSE_DECORATORS[decorator.name];
+    if (fixedStatus === undefined && decorator.name !== 'ApiResponse') continue;
+
+    const firstArg = splitTopLevel(decorator.args)[0]?.trim() ?? '';
+    const props = firstArg.startsWith('{') ? objectLiteralProps(firstArg) : new Map<string, string>();
+    const status = fixedStatus ?? parseStatusExpr(props.get('status')) ?? 200;
+    const description = parseStringLiteral(props.get('description') ?? '') ?? undefined;
+
+    let schema: JsonSchema | null = null;
+    if (status !== 204) {
+      const schemaProp = props.get('schema');
+      const typeProp = props.get('type')?.replace(/^\(\s*\)\s*=>\s*/, '').trim();
+      const isArrayFlag = props.get('isArray') === 'true';
+
+      if (schemaProp) {
+        schema = await interpretSchema(schemaProp, filePath, loader);
+      } else if (typeProp) {
+        const bracketed = /^\[\s*([\w$]+)\s*\]$/.exec(typeProp);
+        const targetType = bracketed ? bracketed[1] : typeProp;
+        const resolved = (await typeTextToSchema(targetType, ctx)).schema;
+        if (resolved.type || resolved.properties || resolved.enum || resolved.anyOf) {
+          schema = bracketed || isArrayFlag ? { type: 'array', items: resolved } : resolved;
+        }
+      }
+    }
+
+    responses[status] = {
+      ...(description ? { description } : {}),
+      ...(schema ? { schema } : {}),
+    };
+  }
+
+  const returnTarget = unwrapReturnType(member.returnType);
+  const defaultSuccess = explicitHttpCode ?? 200;
+  if (returnTarget && defaultSuccess !== 204 && !responses[defaultSuccess]?.schema) {
+    const resolved = (await typeTextToSchema(returnTarget, ctx)).schema;
+    if (resolved.type || resolved.properties || resolved.enum || resolved.anyOf) {
+      responses[defaultSuccess] = { ...responses[defaultSuccess], schema: resolved };
+    }
+  }
+
+  return Object.keys(responses).length > 0 ? responses : undefined;
+}
+
 async function inferMethodMetadata(
   member: ClassMember,
   method: HttpMethod,
@@ -313,6 +410,8 @@ async function inferMethodMetadata(
   } else if (bodySchema) {
     applyBody(meta, { contentType: 'application/json', schema: bodySchema });
   }
+  const responses = await inferNestResponses(member, filePath, loader);
+  if (responses) meta.responses = responses;
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
