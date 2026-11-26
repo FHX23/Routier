@@ -27,6 +27,7 @@ $ npx routier export --base-url http://localhost:3000
 - [Qué detecta Routier](#qué-detecta-routier)
 - [Referencia de la CLI](#referencia-de-la-cli)
 - [Archivo de configuración](#archivo-de-configuración)
+- [GitHub Action](#github-action)
 - [Uso como librería](#uso-como-librería)
 - [Limitaciones](#limitaciones)
 - [Roadmap](#roadmap)
@@ -194,6 +195,38 @@ En vez de repetir flags, crea un `routier.json` en la raíz del proyecto. Todas 
 
 Si ejecutas Routier en una terminal interactiva sin flags y sin `routier.json`, te ofrece crear el archivo. Usa `--no-interactive` (o ejecútalo en CI) para saltar la pregunta.
 
+## GitHub Action
+
+Routier incluye una GitHub Action oficial que regenera tus colecciones, compara el pull request contra el `routier-openapi.json` de la rama base, publica el reporte en el resumen del workflow y crea (o actualiza en el mismo lugar) un único comentario en el pull request:
+
+```yaml
+# .github/workflows/api-contract.yml
+name: API Contract
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  api-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: FHX23/Routier@v1.0.0
+        with:
+          format: all
+          fail-on-breaking: 'true'
+          comment-on-pr: 'true'
+```
+
+Inputs principales: `cwd`, `framework`, `format` (`all`, `openapi`, `postman`, `insomnia` o `none`), `out`, `base-openapi`, `comment-on-pr`, `fail-on-breaking`, `fail-on-changes` y `auto-commit` (`'true'` para commitear las colecciones actualizadas en la rama del PR; requiere `contents: write`). Outputs: `has-changes`, `has-breaking-changes`, `breaking-count`, `non-breaking-count`, `openapi-file` y `markdown-file`.
+
 ## Uso como librería
 
 ```ts
@@ -228,7 +261,7 @@ Si Routier no reconoce un patrón que usas, [abre un issue](https://github.com/F
 - [x] Schemas Joi y TypeBox, sesiones por cookie y bodies sin librerías de validación
 - [x] Schemas Yup y Valibot
 - [x] Schemas de respuesta
-- [ ] GitHub Action que mantenga las colecciones actualizadas y reporte cambios de la API en los pull requests
+- [x] GitHub Action que mantenga las colecciones actualizadas y reporte cambios de la API en los pull requests
 
 ## Contribuir
 

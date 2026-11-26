@@ -50,5 +50,14 @@ jobs:
           node dist/cli.js export --cwd tests/fixtures/next-app --out "${{ runner.temp }}/routier" --no-interactive
           node dist/cli.js diff --cwd tests/fixtures/next-app --base "${{ runner.temp }}/routier/routier-openapi.json" --fail-on-changes
 
+      - name: Smoke test the GitHub Action
+        uses: ./
+        with:
+          cwd: tests/fixtures/next-app
+          out: ${{ runner.temp }}/routier-action
+          version: local
+          setup-node: 'false'
+          comment-on-pr: 'false'
+
       - name: Check package contents
         run: npm pack --dry-run

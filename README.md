@@ -27,6 +27,7 @@ $ npx routier export --base-url http://localhost:3000
 - [What Routier detects](#what-routier-detects)
 - [CLI reference](#cli-reference)
 - [Configuration file](#configuration-file)
+- [GitHub Action](#github-action)
 - [Using Routier as a library](#using-routier-as-a-library)
 - [Limitations](#limitations)
 - [Roadmap](#roadmap)
@@ -194,6 +195,38 @@ Instead of repeating flags, create a `routier.json` in the project root. Every k
 
 When you run Routier in an interactive terminal with no flags and no `routier.json`, it offers to create the file for you. Pass `--no-interactive` (or run it in CI) to skip the prompt.
 
+## GitHub Action
+
+Routier ships as a composite GitHub Action that regenerates your collections, compares the pull request against the base branch's `routier-openapi.json`, writes a report to the workflow summary and posts (or updates) a single comment on the pull request:
+
+```yaml
+# .github/workflows/api-contract.yml
+name: API Contract
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  api-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: FHX23/Routier@v1.0.0
+        with:
+          format: all
+          fail-on-breaking: 'true'
+          comment-on-pr: 'true'
+```
+
+Key inputs: `cwd`, `framework`, `format` (`all`, `openapi`, `postman`, `insomnia` or `none`), `out`, `base-openapi`, `comment-on-pr`, `fail-on-breaking`, `fail-on-changes` and `auto-commit` (`'true'` to commit regenerated collections back to the PR branch; requires `contents: write`). Outputs: `has-changes`, `has-breaking-changes`, `breaking-count`, `non-breaking-count`, `openapi-file` and `markdown-file`.
+
 ## Using Routier as a library
 
 ```ts
@@ -228,7 +261,7 @@ If Routier misses a pattern you use, please [open an issue](https://github.com/F
 - [x] Joi and TypeBox schemas, cookie sessions and bodies without validation libraries
 - [x] Yup and Valibot schemas
 - [x] Response schemas
-- [ ] GitHub Action that keeps collections up to date and reports API changes in pull requests
+- [x] GitHub Action that keeps collections up to date and reports API changes in pull requests
 
 ## Contributing
 
