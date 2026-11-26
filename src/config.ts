@@ -50,7 +50,7 @@ export function validateConfig(config: RoutierConfig): string[] {
   if (config.exclude !== undefined && (!Array.isArray(config.exclude) || config.exclude.some((item) => typeof item !== 'string'))) {
     errors.push('"exclude" must be an array of glob strings.');
   }
-  for (const key of ['out', 'baseUrl', 'graphqlSchema'] as const) {
+  for (const key of ['$schema', 'out', 'baseUrl', 'graphqlSchema'] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'string') {
       errors.push(`"${key}" must be a string.`);
     }

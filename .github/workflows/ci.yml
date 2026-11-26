@@ -35,6 +35,10 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - name: Check lockfile for deprecated packages
+        run: node -e "const lock = require('node:fs').readFileSync('pnpm-lock.yaml', 'utf8'); if (/^\s+deprecated:/m.test(lock)) { console.error('Deprecated package detected in pnpm-lock.yaml'); process.exit(1); }"
+
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build

@@ -2,6 +2,7 @@ import type { BodyContentType, JsonSchema } from '../../types.js';
 import { findFunction, findMatching, objectLiteralProps, parseImports, parseLiteralValue, resolveExportedLocal, skipWhitespace, splitTopLevel, type FunctionInfo } from './code.js';
 import { readTypeExpression, typeTextToSchema } from './classes.js';
 import type { SourceLoader } from './source.js';
+import { interpretSchema } from './schemas.js';
 import { resolveSchemaByName } from './zod.js';
 
 /**
@@ -20,7 +21,7 @@ const NOT_FIELDS = new Set([
   'then', 'catch', 'get', 'getAll', 'has', 'set', 'append', 'delete', 'constructor', 'hasOwnProperty',
 ]);
 
-const PARSE_METHODS = 'safeParse|parse|parseAsync|safeParseAsync|validate|validateAsync|assert|cast';
+const PARSE_METHODS = 'safeParse|parse|parseAsync|safeParseAsync|validate|validateAsync|validateSync|assert|cast';
 
 export interface FlowContext {
   filePath: string;
@@ -344,10 +345,26 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
       }
     }
 
-    // Validación: schema.parse(expr) / schema.safeParse({ ...expr, id })
+    // Validación por método: schema.parse(expr), schema.validate(expr), schema.safeParse({ ...expr, id })
     for (const match of code.matchAll(new RegExp(`([\\w$]+)\\s*\\.\\s*(?:${PARSE_METHODS})\\s*\\(\\s*(?:\\{\\s*\\.\\.\\.\\s*)?${expr}\\s*[,)}]`, 'g'))) {
       if (['JSON', 'Number', 'Date'].includes(match[1])) continue;
-      const schema = await resolveSchemaByName(match[1], ctx.filePath, ctx.loader);
+      const schema = (await resolveSchemaByName(match[1], ctx.filePath, ctx.loader))
+        ?? (await interpretSchema(match[1], ctx.filePath, ctx.loader));
+      if (schema) setSchema(here, schema, 'schema');
+    }
+
+    // Validación funcional de 2 argumentos: v.parse(schema, expr), safeParse(schema, expr), Value.Decode(schema, expr)
+    const fnParse = /(?<![\w$])(?:[\w$]+\s*\.\s*)?(?:safeParse|parse|parseAsync|safeParseAsync|is|assert|Decode|Check|Parse)\s*\(/g;
+    for (const match of code.matchAll(fnParse)) {
+      const open = match.index! + match[0].length - 1;
+      const close = findMatching(code, open);
+      if (close === -1) continue;
+      const args = splitTopLevel(code.slice(open + 1, close));
+      if (args.length < 2) continue;
+      const target = args[1].trim();
+      if (!new RegExp(`^(?:\\{\\s*\\.\\.\\.\\s*)?${expr}(?:\\s*[,}])?$`).test(target)) continue;
+      const schema = (await interpretSchema(args[0], ctx.filePath, ctx.loader))
+        ?? (await resolveSchemaByName(args[0].trim(), ctx.filePath, ctx.loader));
       if (schema) setSchema(here, schema, 'schema');
     }
 

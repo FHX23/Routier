@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [Semantic Versioning](https://semver.org/).
 
-## 0.3.0 - Unreleased
+## 1.0.0 - Unreleased
 
 This release was driven by testing Routier against nine real projects (three private Next.js applications and six public Express, Fastify, NestJS and Next.js repositories), comparing its output with endpoint lists written by hand and sending every generated request to the running applications with Newman (Postman) and Insomnia's importer.
 
@@ -10,7 +10,8 @@ This release was driven by testing Routier against nine real projects (three pri
 
 - **Request bodies without a validation library**: bodies are inferred from TypeScript types (`as T`, `: T`, `let x: T`), destructuring (with defaults), the fields a handler reads, and by following the body into server actions and services two levels deep.
 - **Cookie sessions**: next-auth v4/v5, better-auth, Clerk, Supabase, Lucia, iron-session and `req.session`, including helper functions, Next.js `middleware.ts`/`proxy.ts` (with its matcher and public paths) and Fastify autohooks. They are documented as OpenAPI cookie security schemes and sent as a `Cookie` header with a `session` variable in Postman and Insomnia.
-- **Joi and TypeBox** schemas, validator middlewares (`validate({ body, query })`) and schemas imported through `require`, `module.exports` and re-exports.
+- **Joi, Yup, Valibot and TypeBox** schemas (including named imports, `schema.validate(body)`, `v.parse(schema, body)`, `InferType<typeof schema>`, `v.InferInput<typeof schema>` and `Static<typeof schema>`), validator middlewares (`validate({ body, query })`) and schemas imported through `require`, `module.exports`, re-exports and `tsconfig.json` `paths` / `baseUrl` aliases (with JSONC and `extends`).
+- **`schema.json`** published with the package (`routier/schema.json`) for `routier.json` autocompletion, and full library exports (`scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `resolveConfig`, `validateConfig`).
 - **Uploads**: `multipart/form-data` bodies from `formData()`, multer, `@fastify/multipart` and NestJS `FileInterceptor`; `text/plain` bodies from `req.text()`.
 - Express: chained anonymous routers (`Router().use(a).use(b)`, `export default Router().use('/api', api)`), mounts declared in arrays walked with `forEach`, and optional auth (`auth.optional`).
 - NestJS: global prefix from configuration defaults and `exclude` lists, auth from `consumer.apply(AuthMiddleware).forRoutes(...)`, and `@Query()`/`@Body()` objects followed into injected services.
@@ -36,6 +37,7 @@ This release was driven by testing Routier against nine real projects (three pri
 - Mutually recursive helpers and self-referencing schemas no longer stall the scan.
 - A named schema reached first through a deep path could be cached with empty fields.
 - Fields spread from the body (`{ ...req.body.user }`) are recognised.
+- GraphQL SDL scanning skips test files and commented-out `gql` / `typeDefs` blocks, and emits all CLI warnings in English (including when `export` finds zero operations).
 
 ## 0.2.0 - 2026-09-26
 

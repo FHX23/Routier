@@ -96,6 +96,7 @@ export interface ScanOptions {
 }
 
 export interface RoutierConfig {
+  $schema?: string;
   framework?: Framework | 'auto';
   out?: string;
   baseUrl?: string;

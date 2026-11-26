@@ -1,6 +1,7 @@
 import type { JsonSchema } from '../../types.js';
 import { findMatching, findTopLevelChar, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, skipWhitespace, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
+import { interpretSchema } from './schemas.js';
 import { resolveSchemaByName } from './zod.js';
 
 /**
@@ -505,10 +506,11 @@ export async function typeTextToSchema(typeText: string, ctx: TypeContext): Prom
     }
   }
 
-  // z.infer<typeof schema> / z.input / z.output
-  const zodInfer = /^(?:z|zod)\.(?:infer|input|output|TypeOf)\s*<\s*typeof\s+([\w$]+)\s*>$/.exec(text);
-  if (zodInfer) {
-    const schema = await resolveSchemaByName(zodInfer[1], ctx.filePath, ctx.loader);
+  // z.infer<typeof s>, InferType<typeof s> (Yup), v.InferInput<typeof s> (Valibot), Static<typeof s> (TypeBox)
+  const schemaInfer = /^(?:(?:z|zod)\.(?:infer|input|output|TypeOf)|(?:[\w$]+\.)?(?:InferType|InferInput|InferOutput|Input|Output|Static))\s*<\s*typeof\s+([\w$]+)\s*>$/.exec(text);
+  if (schemaInfer) {
+    const schema = (await resolveSchemaByName(schemaInfer[1], ctx.filePath, ctx.loader))
+      ?? (await interpretSchema(schemaInfer[1], ctx.filePath, ctx.loader));
     return finish(schema ?? {});
   }
 
@@ -561,7 +563,10 @@ export async function typeTextToSchema(typeText: string, ctx: TypeContext): Prom
 export async function resolveTypeSchema(name: string, ctx: TypeContext): Promise<JsonSchema | null> {
   if (!name || ctx.depth > MAX_DEPTH) return null;
   const found = await locate(name, ctx);
-  if (!found) return resolveSchemaByName(name, ctx.filePath, ctx.loader);
+  if (!found) {
+    return (await resolveSchemaByName(name, ctx.filePath, ctx.loader))
+      ?? (await interpretSchema(name, ctx.filePath, ctx.loader));
+  }
   const local = { ...ctx, filePath: found.filePath };
   const escaped = found.name.replace(/\$/g, '\\$');
 

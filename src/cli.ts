@@ -174,6 +174,9 @@ Examples:
       });
 
       log.info(`${result.endpoints.length} REST endpoints, ${result.graphqlOperations.length} GraphQL operations`);
+      if (result.endpoints.length === 0 && result.graphqlOperations.length === 0) {
+        log.warn('No REST endpoints or GraphQL operations were found.');
+      }
       for (const file of writtenFiles) {
         log.success(`Written ${path.relative(process.cwd(), file) || file}`);
       }

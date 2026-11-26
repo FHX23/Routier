@@ -13,6 +13,8 @@ import {
   type TypeNode,
 } from 'graphql';
 import { DEFAULT_IGNORE } from '../next/index.js';
+import { SOURCE_IGNORE } from '../express/index.js';
+import { SourceLoader } from '../shared/source.js';
 import type { GraphQLOperation } from '../../types.js';
 
 interface GraphQLScanOptions {
@@ -46,7 +48,7 @@ export async function scanGraphQLSchema(options: GraphQLScanOptions): Promise<Gr
       parsedCandidates.push({ sourceFile: candidate.sourceFile, definitions: document.definitions });
       globalDefinitions.push(...document.definitions);
     } catch (error) {
-      warnings.push(`No se pudo parsear GraphQL en ${candidate.sourceFile}: ${String(error)}`);
+      warnings.push(`Could not parse GraphQL schema in ${candidate.sourceFile}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -65,6 +67,8 @@ async function findSchemaCandidates(options: GraphQLScanOptions, warnings: strin
   }
 
   const ignore = [...DEFAULT_IGNORE, ...(options.exclude ?? [])];
+  const codeIgnore = [...SOURCE_IGNORE, ...(options.exclude ?? [])];
+  const loader = new SourceLoader(options.cwd);
 
   const [schemaFiles, tsFiles] = await Promise.all([
     fg(['**/*.{graphql,gql}'], {
@@ -75,7 +79,7 @@ async function findSchemaCandidates(options: GraphQLScanOptions, warnings: strin
     fg(['**/*.{ts,tsx,js,jsx}'], {
       cwd: options.cwd,
       absolute: true,
-      ignore,
+      ignore: codeIgnore,
     })
   ]);
 
@@ -89,7 +93,9 @@ async function findSchemaCandidates(options: GraphQLScanOptions, warnings: strin
   }
 
   for (const file of tsFiles) {
-    const content = await readFile(file, 'utf-8');
+    // SourceLoader descarta comentarios JS/TS sin alterar los template literals `gql` ni sus `${...}`.
+    const content = await loader.load(file);
+    if (!content) continue;
     const sourceFile = path.relative(options.cwd, file).replace(/\\/g, '/');
     const extracted = extractStaticSdlFromCode(content, sourceFile, warnings);
     candidates.push(...extracted.map((sdl) => ({ sourceFile, sdl })));
@@ -110,7 +116,7 @@ function extractStaticSdlFromCode(content: string, sourceFile: string, warnings:
     for (const match of content.matchAll(pattern)) {
       const sdl = match[1] ?? '';
       if (sdl.includes('${')) {
-        warnings.push(`Schema GraphQL dinamico omitido en ${sourceFile}.`);
+        warnings.push(`Skipped dynamic GraphQL schema in ${sourceFile}.`);
         continue;
       }
       schemas.push(sdl);

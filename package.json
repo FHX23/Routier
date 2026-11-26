@@ -1,7 +1,7 @@
 {
   "name": "routier",
-  "version": "0.3.0",
-  "description": "Static route scanner for Next.js and GraphQL that generates OpenAPI, Postman and Insomnia collections",
+  "version": "1.0.0",
+  "description": "Static API scanner for Next.js, Express, Fastify, NestJS and GraphQL that generates OpenAPI, Postman and Insomnia collections without running your code",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,7 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./schema.json": "./schema.json",
     "./package.json": "./package.json"
   },
   "bin": {
@@ -17,6 +18,7 @@
   },
   "files": [
     "dist",
+    "schema.json",
     "README.md",
     "README.es.md",
     "CHANGELOG.md",
@@ -35,15 +37,22 @@
   },
   "keywords": [
     "cli",
-    "nextjs",
-    "graphql",
     "openapi",
+    "swagger",
     "postman",
     "insomnia",
+    "nextjs",
+    "express",
+    "fastify",
+    "nestjs",
+    "graphql",
+    "zod",
+    "joi",
+    "typebox",
+    "yup",
+    "valibot",
     "api",
-    "routes",
-    "scanner",
-    "zod"
+    "static-analysis"
   ],
   "author": "Matias Arenas (FHX23)",
   "license": "ISC",
@@ -57,16 +66,16 @@
   "homepage": "https://github.com/FHX23/Routier#readme",
   "packageManager": "pnpm@10.28.2",
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
-    "commander": "^15.0.0",
+    "@clack/prompts": "^1.9.0",
+    "commander": "^15.1.0",
     "fast-glob": "^3.3.3",
-    "graphql": "^17.0.2",
+    "graphql": "^17.1.0",
     "picocolors": "^1.1.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.2",
+    "@types/node": "^22.20.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   }
 }

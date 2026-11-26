@@ -1,0 +1,8 @@
+{
+  "name": "validation-libs-fixture",
+  "version": "1.0.0",
+  "dependencies": {
+    "next": "15.0.0",
+    "express": "5.0.0"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // Project-specific alias overriding or extending base paths
+    "paths": {
+      "@schemas/*": ["src/schemas/*"],
+      "@shared/constants": ["src/constants.ts"],
+    },
+  },
+}

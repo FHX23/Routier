@@ -1,11 +1,11 @@
 import type { JsonSchema } from '../../types.js';
-import { findMatching, objectLiteralProps, parseImports, parseLiteralValue, resolveExportedLocal, splitTopLevel } from './code.js';
+import { findMatching, objectLiteralProps, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
 import { interpretExpression, parseChain, readExpression, type Segment } from './zod.js';
 
 /**
  * Resolución de expresiones de validación a través de archivos y su interpretación con
- * la librería que corresponda: Zod, Joi, TypeBox o un JSON Schema literal.
+ * la librería que corresponda: Zod, Joi, Yup, Valibot, TypeBox o un JSON Schema literal.
  */
 
 const MAX_DEPTH = 5;
@@ -96,14 +96,67 @@ export async function resolveExpression(text: string, filePath: string, loader: 
   return value ? resolveExpression(value, resolved.filePath, loader, depth + 1) : null;
 }
 
-// ---------------------------------------------------------------------------
-// Joi
-// ---------------------------------------------------------------------------
-
 interface Interpreted {
   schema: JsonSchema;
   required: boolean;
 }
+
+interface LibBinding {
+  lib: 'yup' | 'valibot';
+  /** `'*'` para imports de namespace o default (`import * as v from 'valibot'`), o el nombre exportado. */
+  imported: string;
+}
+
+const libImportsCache = new WeakMap<SourceLoader, Map<string, Map<string, LibBinding>>>();
+
+async function fileLibImports(filePath: string, loader: SourceLoader): Promise<Map<string, LibBinding>> {
+  let byFile = libImportsCache.get(loader);
+  if (!byFile) {
+    byFile = new Map();
+    libImportsCache.set(loader, byFile);
+  }
+  let cached = byFile.get(filePath);
+  if (!cached) {
+    cached = new Map();
+    const code = await loader.load(filePath);
+    for (const [local, binding] of parseImports(code ?? '')) {
+      const lib = binding.specifier === 'yup'
+        ? 'yup'
+        : (binding.specifier === 'valibot' || binding.specifier.startsWith('valibot/')) ? 'valibot' : null;
+      if (!lib) continue;
+      const imported = binding.imported === 'default' || binding.imported === '*' ? '*' : binding.imported;
+      cached.set(local, { lib, imported });
+    }
+    byFile.set(filePath, cached);
+  }
+  return cached;
+}
+
+function mergeObjectSchemas(base: JsonSchema, extra: JsonSchema): JsonSchema {
+  const required = [...(base.required ?? []), ...(extra.required ?? [])];
+  return {
+    ...base,
+    ...extra,
+    type: 'object',
+    properties: { ...base.properties, ...extra.properties },
+    required: required.length > 0 ? [...new Set(required)] : undefined,
+    'x-validated': true,
+  };
+}
+
+function filterObjectKeys(schema: JsonSchema, keysText: string | undefined, mode: 'pick' | 'omit'): JsonSchema {
+  const raw = keysText ? parseLiteralValue(keysText) : undefined;
+  if (!Array.isArray(raw) || !schema.properties) return schema;
+  const keys = new Set(raw.filter((item): item is string => typeof item === 'string'));
+  const keep = (key: string) => (mode === 'pick' ? keys.has(key) : !keys.has(key));
+  const properties = Object.fromEntries(Object.entries(schema.properties).filter(([key]) => keep(key)));
+  const required = schema.required?.filter(keep);
+  return { ...schema, properties, required: required?.length ? required : undefined };
+}
+
+// ---------------------------------------------------------------------------
+// Joi
+// ---------------------------------------------------------------------------
 
 async function joiObject(props: string, filePath: string, loader: SourceLoader, depth: number): Promise<JsonSchema> {
   const schema: JsonSchema = { type: 'object', properties: {}, 'x-validated': true };
@@ -179,8 +232,7 @@ export async function interpretJoi(text: string, filePath: string, loader: Sourc
       case 'keys':
         if (first.startsWith('{')) {
           const extra = await joiObject(first, file, loader, depth);
-          schema = { ...extra, properties: { ...schema.properties, ...extra.properties }, required: [...(schema.required ?? []), ...(extra.required ?? [])] };
-          if (schema.required?.length === 0) delete schema.required;
+          schema = mergeObjectSchemas(schema, extra);
         }
         break;
       default:
@@ -188,6 +240,406 @@ export async function interpretJoi(text: string, filePath: string, loader: Sourc
     }
   }
   return { schema, required };
+}
+
+// ---------------------------------------------------------------------------
+// Yup
+// ---------------------------------------------------------------------------
+
+async function yupObject(props: string, filePath: string, loader: SourceLoader, depth: number): Promise<JsonSchema> {
+  const schema: JsonSchema = { type: 'object', properties: {}, 'x-validated': true };
+  const required: string[] = [];
+  for (const [key, value] of objectLiteralProps(props)) {
+    const inner = await interpretYup(value, filePath, loader, depth + 1);
+    schema.properties![key] = inner?.schema ?? {};
+    if (inner?.required) required.push(key);
+  }
+  if (required.length > 0) schema.required = required;
+  return schema;
+}
+
+export async function interpretYup(text: string, filePath: string, loader: SourceLoader, depth = 0): Promise<Interpreted | null> {
+  if (depth > MAX_DEPTH) return null;
+  const resolved = await resolveExpression(text, filePath, loader);
+  if (!resolved) return null;
+  const segments = parseChain(resolved.text);
+  if (!segments) return null;
+  const file = resolved.filePath;
+  const imports = await fileLibImports(file, loader);
+  const head = imports.get(segments[0].name);
+
+  let chain: Segment[];
+  if (segments[0].args === null && (/^yup$/i.test(segments[0].name) || (head?.lib === 'yup' && head.imported === '*'))) {
+    chain = segments.slice(1);
+  } else if (segments[0].args !== null && head?.lib === 'yup' && head.imported !== '*') {
+    chain = [{ name: head.imported, args: segments[0].args }, ...segments.slice(1)];
+  } else {
+    return null;
+  }
+  if (chain.length === 0) return null;
+
+  let schema: JsonSchema = {};
+  // Igual que en Joi, los campos de Yup son opcionales salvo que encadenen `.required()` / `.defined()`.
+  let required = false;
+
+  for (const segment of chain) {
+    const args = segment.args ?? '';
+    const first = splitTopLevel(args)[0]?.trim() ?? '';
+    const number = Number(first);
+    switch (segment.name) {
+      case 'string': schema = { ...schema, type: 'string' }; break;
+      case 'number': schema = { ...schema, type: 'number' }; break;
+      case 'integer': schema = { ...schema, type: 'integer' }; break;
+      case 'boolean': case 'bool': schema = { ...schema, type: 'boolean' }; break;
+      case 'date': schema = { ...schema, type: 'string', format: 'date-time' }; break;
+      case 'mixed': break;
+      case 'email': schema = { ...schema, type: 'string', format: 'email' }; break;
+      case 'url': schema = { ...schema, type: 'string', format: 'uri' }; break;
+      case 'uuid': schema = { ...schema, type: 'string', format: 'uuid' }; break;
+      case 'datetime': schema = { ...schema, type: 'string', format: 'date-time' }; break;
+      case 'required': case 'defined': required = true; break;
+      case 'optional': case 'notRequired': required = false; break;
+      case 'nullable': schema = { ...schema, nullable: true }; break;
+      case 'default': {
+        const value = parseLiteralValue(first);
+        if (value !== undefined) {
+          schema = { ...schema, default: value };
+          required = false;
+        }
+        break;
+      }
+      case 'oneOf': case 'equals': {
+        const values = parseLiteralValue(first);
+        if (Array.isArray(values) && values.length > 0) {
+          const inferredType = schema.type ?? (typeof values[0] === 'number' ? 'number' : typeof values[0] === 'boolean' ? 'boolean' : 'string');
+          schema = { ...schema, type: inferredType, enum: values };
+        }
+        break;
+      }
+      case 'positive':
+        schema = { ...schema, minimum: schema.type === 'integer' ? 1 : Math.max(schema.minimum ?? 1, 1) };
+        break;
+      case 'min': case 'max': case 'length': case 'moreThan': case 'lessThan':
+        if (Number.isFinite(number) && first !== '') {
+          const isString = schema.type === 'string';
+          const isArray = schema.type === 'array';
+          if (segment.name === 'moreThan') schema = { ...schema, minimum: number + 1 };
+          else if (segment.name === 'lessThan') schema = { ...schema, maximum: number - 1 };
+          else {
+            if (segment.name !== 'max') schema = { ...schema, ...(isString ? { minLength: number } : isArray ? { minItems: number } : { minimum: number }) };
+            if (segment.name !== 'min' && !isArray) schema = { ...schema, ...(isString ? { maxLength: number } : { maximum: number }) };
+          }
+        }
+        break;
+      case 'matches': {
+        const literal = /^\/((?:\\.|[^/\\])+)\/[a-z]*$/.exec(first);
+        if (literal) schema = { ...schema, pattern: literal[1] };
+        break;
+      }
+      case 'array': {
+        const inner = first ? await interpretYup(first, file, loader, depth + 1) : null;
+        schema = { ...schema, type: 'array', items: inner?.schema ?? {} };
+        break;
+      }
+      case 'of': {
+        const inner = first ? await interpretYup(first, file, loader, depth + 1) : null;
+        schema = { ...schema, type: 'array', items: inner?.schema ?? {} };
+        break;
+      }
+      case 'object':
+        schema = first.startsWith('{') ? await yupObject(first, file, loader, depth) : { type: 'object' };
+        break;
+      case 'shape':
+        if (first.startsWith('{')) {
+          const extra = await yupObject(first, file, loader, depth);
+          schema = mergeObjectSchemas(schema, extra);
+        }
+        break;
+      case 'concat': {
+        const extra = first ? await interpretYup(first, file, loader, depth + 1) : null;
+        if (extra?.schema.properties) schema = mergeObjectSchemas(schema, extra.schema);
+        break;
+      }
+      case 'pick':
+        schema = filterObjectKeys(schema, first, 'pick');
+        break;
+      case 'omit':
+        schema = filterObjectKeys(schema, first, 'omit');
+        break;
+      default:
+        break;
+    }
+  }
+  return { schema, required };
+}
+
+// ---------------------------------------------------------------------------
+// Valibot
+// ---------------------------------------------------------------------------
+
+const VALIBOT_BUILDERS = new Set([
+  'string', 'number', 'bigint', 'boolean', 'date', 'literal', 'picklist', 'enum', 'enum_',
+  'array', 'tuple', 'record', 'union', 'variant', 'intersect',
+  'object', 'strictObject', 'looseObject', 'objectWithRest',
+  'optional', 'exactOptional', 'undefinedable', 'nullable', 'nullish', 'nonOptional', 'nonNullable', 'nonNullish', 'fallback',
+  'pipe', 'pipeAsync', 'partial', 'required', 'pick', 'omit', 'any', 'unknown', 'lazy', 'custom', 'instance',
+]);
+
+const VALIBOT_FORMATS: Record<string, string> = {
+  email: 'email',
+  url: 'uri',
+  uuid: 'uuid',
+  isoDate: 'date',
+  isoTime: 'time',
+  isoDateTime: 'date-time',
+  isoTimestamp: 'date-time',
+  ipv4: 'ipv4',
+  ipv6: 'ipv6',
+  cuid2: 'cuid2',
+  ulid: 'ulid',
+  nanoid: 'nanoid',
+  base64: 'byte',
+};
+
+function extractValibotCall(segments: Segment[], imports: Map<string, LibBinding>): { name: string; args: string } | null {
+  if (segments.length === 2 && segments[0].args === null && segments[1].args !== null) {
+    const head = imports.get(segments[0].name);
+    const isValibotNs = (head?.lib === 'valibot' && head.imported === '*')
+      || ((segments[0].name === 'v' || segments[0].name === 'valibot') && (VALIBOT_BUILDERS.has(segments[1].name) || segments[1].name in VALIBOT_FORMATS || /^(?:min|max|gt|lt|nonEmpty|length|integer|safeInteger|regex|value)/.test(segments[1].name)));
+    if (isValibotNs) return { name: segments[1].name, args: segments[1].args };
+  }
+  if (segments.length === 1 && segments[0].args !== null) {
+    const head = imports.get(segments[0].name);
+    if (head?.lib === 'valibot' && head.imported !== '*') {
+      return { name: head.imported, args: segments[0].args };
+    }
+  }
+  return null;
+}
+
+function applyValibotAction(schema: JsonSchema, actionText: string, imports: Map<string, LibBinding>): JsonSchema {
+  const segments = parseChain(actionText);
+  if (!segments) return schema;
+  const call = extractValibotCall(segments, imports)
+    ?? (segments.length === 1 && segments[0].args !== null ? { name: segments[0].name, args: segments[0].args } : null);
+  if (!call) return schema;
+
+  const first = splitTopLevel(call.args)[0]?.trim() ?? '';
+  const num = Number(first);
+  const numeric = Number.isFinite(num) && first !== '';
+
+  if (call.name in VALIBOT_FORMATS && schema.type === 'string') {
+    return { ...schema, format: VALIBOT_FORMATS[call.name] };
+  }
+  switch (call.name) {
+    case 'integer': case 'safeInteger':
+      return { ...schema, type: 'integer' };
+    case 'minLength':
+      if (!numeric) return schema;
+      return schema.type === 'array' ? { ...schema, minItems: num } : { ...schema, minLength: num };
+    case 'maxLength':
+      return numeric && schema.type === 'string' ? { ...schema, maxLength: num } : schema;
+    case 'length':
+      if (!numeric) return schema;
+      return schema.type === 'array' ? { ...schema, minItems: num } : { ...schema, minLength: num, maxLength: num };
+    case 'nonEmpty':
+      return schema.type === 'array'
+        ? { ...schema, minItems: Math.max(schema.minItems ?? 0, 1) }
+        : { ...schema, minLength: Math.max(schema.minLength ?? 0, 1) };
+    case 'minValue':
+      return numeric ? { ...schema, minimum: num } : schema;
+    case 'maxValue':
+      return numeric ? { ...schema, maximum: num } : schema;
+    case 'gtValue':
+      return numeric ? { ...schema, minimum: num + 1 } : schema;
+    case 'ltValue':
+      return numeric ? { ...schema, maximum: num - 1 } : schema;
+    case 'value': {
+      const val = parseLiteralValue(first);
+      return val !== undefined ? { ...schema, enum: [val] } : schema;
+    }
+    case 'regex': {
+      const literal = /^\/((?:\\.|[^/\\])+)\/[a-z]*$/.exec(first);
+      return literal ? { ...schema, pattern: literal[1] } : schema;
+    }
+    default:
+      return schema;
+  }
+}
+
+function applyLegacyValibotPipe(schema: JsonSchema, maybeArrayArg: string | undefined, imports: Map<string, LibBinding>): JsonSchema {
+  const trimmed = maybeArrayArg?.trim() ?? '';
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return schema;
+  let next = schema;
+  for (const action of splitTopLevel(trimmed.slice(1, -1))) {
+    next = applyValibotAction(next, action, imports);
+  }
+  return next;
+}
+
+async function valibotObject(shapeText: string, filePath: string, loader: SourceLoader, depth: number): Promise<JsonSchema> {
+  const trimmed = shapeText.trim();
+  if (!trimmed.startsWith('{')) return { type: 'object' };
+  let result: JsonSchema = { type: 'object', properties: {}, 'x-validated': true };
+  const required: string[] = [];
+
+  for (const prop of splitTopLevel(trimmed.replace(/^\{/, '').replace(/\}$/, ''))) {
+    if (prop.startsWith('...')) {
+      const ref = prop.slice(3).trim().replace(/\.entries$/, '');
+      const spread = await interpretValibot(ref, filePath, loader, depth + 1);
+      if (spread?.schema.properties) result = mergeObjectSchemas(result, spread.schema);
+      continue;
+    }
+    const colon = prop.indexOf(':');
+    if (colon === -1) continue;
+    const rawKey = prop.slice(0, colon);
+    const key = parseStringLiteral(rawKey) ?? rawKey.trim();
+    const valueText = prop.slice(colon + 1);
+    if (!/^[\w$-]+$/.test(key)) continue;
+
+    const inner = await interpretValibot(valueText, filePath, loader, depth + 1);
+    result.properties![key] = inner?.schema ?? {};
+    if (inner?.required !== false) required.push(key);
+  }
+
+  const allRequired = [...(result.required ?? []), ...required];
+  result.required = allRequired.length > 0 ? [...new Set(allRequired)] : undefined;
+  return result;
+}
+
+export async function interpretValibot(text: string, filePath: string, loader: SourceLoader, depth = 0): Promise<Interpreted | null> {
+  if (depth > MAX_DEPTH) return null;
+  const resolved = await resolveExpression(text, filePath, loader);
+  if (!resolved) return null;
+  const segments = parseChain(resolved.text);
+  if (!segments) return null;
+  const file = resolved.filePath;
+  const imports = await fileLibImports(file, loader);
+  const call = extractValibotCall(segments, imports);
+  if (!call) return null;
+
+  const args = splitTopLevel(call.args);
+
+  switch (call.name) {
+    case 'string':
+      return { schema: applyLegacyValibotPipe({ type: 'string' }, args[0]?.trim().startsWith('[') ? args[0] : args[1], imports), required: true };
+    case 'number':
+      return { schema: applyLegacyValibotPipe({ type: 'number' }, args[0]?.trim().startsWith('[') ? args[0] : args[1], imports), required: true };
+    case 'bigint':
+      return { schema: { type: 'integer' }, required: true };
+    case 'boolean':
+      return { schema: { type: 'boolean' }, required: true };
+    case 'date':
+      return { schema: { type: 'string', format: 'date-time', 'x-date-object': true }, required: true };
+    case 'literal': {
+      const value = parseLiteralValue(args[0] ?? '');
+      const type = typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string';
+      return { schema: value !== undefined ? { type, enum: [value] } : {}, required: true };
+    }
+    case 'picklist': {
+      const values = parseLiteralValue(args[0] ?? '');
+      if (Array.isArray(values) && values.length > 0) {
+        return { schema: { type: typeof values[0] === 'number' ? 'number' : 'string', enum: values }, required: true };
+      }
+      return { schema: { type: 'string' }, required: true };
+    }
+    case 'enum': case 'enum_':
+      return { schema: { type: 'string' }, required: true };
+    case 'optional': case 'exactOptional': case 'undefinedable': case 'nullish': {
+      const inner = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      if (!inner) return null;
+      const def = args[1] !== undefined ? parseLiteralValue(args[1]) : undefined;
+      return {
+        schema: {
+          ...inner.schema,
+          ...(call.name === 'nullish' ? { nullable: true } : {}),
+          ...(def !== undefined ? { default: def } : {}),
+        },
+        required: false,
+      };
+    }
+    case 'nullable': {
+      const inner = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      if (!inner) return null;
+      const def = args[1] !== undefined ? parseLiteralValue(args[1]) : undefined;
+      return {
+        schema: { ...inner.schema, nullable: true, ...(def !== undefined ? { default: def } : {}) },
+        required: def === undefined ? inner.required : false,
+      };
+    }
+    case 'nonOptional': case 'nonNullable': case 'nonNullish': {
+      const inner = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return inner ? { schema: inner.schema, required: true } : null;
+    }
+    case 'fallback': {
+      const inner = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      if (!inner) return null;
+      const def = args[1] !== undefined ? parseLiteralValue(args[1]) : undefined;
+      return { schema: def !== undefined ? { ...inner.schema, default: def } : inner.schema, required: def === undefined ? inner.required : false };
+    }
+    case 'pipe': case 'pipeAsync': {
+      const base = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      if (!base) return null;
+      let schema = base.schema;
+      for (const action of args.slice(1)) {
+        schema = applyValibotAction(schema, action, imports);
+      }
+      return { schema, required: base.required };
+    }
+    case 'array': {
+      const inner = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return { schema: applyLegacyValibotPipe({ type: 'array', items: inner?.schema ?? {} }, args[1], imports), required: true };
+    }
+    case 'tuple': {
+      const list = args[0]?.trim() ?? '';
+      const first = list.startsWith('[') ? splitTopLevel(list.slice(1, -1))[0] : undefined;
+      const inner = first ? await interpretValibot(first, file, loader, depth + 1) : null;
+      return { schema: { type: 'array', items: inner?.schema ?? {} }, required: true };
+    }
+    case 'record': {
+      const inner = await interpretValibot(args[args.length - 1] ?? '', file, loader, depth + 1);
+      return { schema: { type: 'object', additionalProperties: inner?.schema ?? {} }, required: true };
+    }
+    case 'union': case 'variant': {
+      const list = args[args.length - 1]?.trim() ?? '';
+      const items = list.startsWith('[') ? splitTopLevel(list.slice(1, -1)) : [];
+      const schemas = (await Promise.all(items.map((item) => interpretValibot(item, file, loader, depth + 1))))
+        .filter((item): item is Interpreted => item !== null)
+        .map((item) => item.schema);
+      const literals = schemas.length > 0 && schemas.every((s) => s.enum?.length === 1) ? schemas.map((s) => s.enum![0]) : null;
+      return { schema: literals ? { type: typeof literals[0] === 'number' ? 'number' : 'string', enum: literals } : (schemas.length > 0 ? { anyOf: schemas } : {}), required: true };
+    }
+    case 'intersect': {
+      const list = args[0]?.trim() ?? '';
+      const items = list.startsWith('[') ? splitTopLevel(list.slice(1, -1)) : [];
+      let merged: JsonSchema = { type: 'object', properties: {} };
+      for (const item of items) {
+        const inner = await interpretValibot(item, file, loader, depth + 1);
+        if (inner?.schema) merged = mergeObjectSchemas(merged, inner.schema);
+      }
+      return { schema: merged, required: true };
+    }
+    case 'object': case 'strictObject': case 'looseObject': case 'objectWithRest':
+      return { schema: await valibotObject(args[0] ?? '{}', file, loader, depth), required: true };
+    case 'partial': {
+      const base = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return base ? { schema: { ...base.schema, required: undefined }, required: true } : null;
+    }
+    case 'required': {
+      const base = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return base ? { schema: { ...base.schema, required: Object.keys(base.schema.properties ?? {}) }, required: true } : null;
+    }
+    case 'pick': {
+      const base = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return base ? { schema: filterObjectKeys(base.schema, args[1], 'pick'), required: true } : null;
+    }
+    case 'omit': {
+      const base = await interpretValibot(args[0] ?? '', file, loader, depth + 1);
+      return base ? { schema: filterObjectKeys(base.schema, args[1], 'omit'), required: true } : null;
+    }
+    default:
+      return { schema: {}, required: true };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -260,14 +712,18 @@ export async function interpretTypeBox(text: string, filePath: string, loader: S
 
 /**
  * Interpreta una expresión de validación con la librería que corresponda
- * (Joi, TypeBox, Zod o un JSON Schema literal).
+ * (Joi, Yup, Valibot, TypeBox, Zod o un JSON Schema literal).
  */
 export async function interpretSchema(text: string, filePath: string, loader: SourceLoader): Promise<JsonSchema | null> {
   const resolved = await resolveExpression(text, filePath, loader);
   if (!resolved) return null;
   const expression = resolved.text.trim();
   if (/^joi\s*\./i.test(expression)) return (await interpretJoi(expression, resolved.filePath, loader))?.schema ?? null;
-  if (/^(?:Type|t)\s*\.\s*[A-Z]/.test(expression)) return (await interpretTypeBox(expression, resolved.filePath, loader))?.schema ?? null;
+  const yup = await interpretYup(expression, resolved.filePath, loader);
+  if (yup) return yup.schema;
+  const valibot = await interpretValibot(expression, resolved.filePath, loader);
+  if (valibot) return valibot.schema;
+  if (/^(?:Type|t|T)\s*\.\s*[A-Z]/.test(expression)) return (await interpretTypeBox(expression, resolved.filePath, loader))?.schema ?? null;
   if (expression.startsWith('{')) {
     const literal = parseLiteralValue(expression);
     return literal && typeof literal === 'object' ? (literal as JsonSchema) : null;
@@ -306,4 +762,3 @@ export async function interpretValidatorObject(text: string, filePath: string, l
   if (headersText) result.headers = Object.keys((await interpretSchema(headersText, resolved.filePath, loader))?.properties ?? {});
   return result;
 }
-
