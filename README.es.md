@@ -146,6 +146,23 @@ Genera los archivos de salida. Acepta todas las opciones de `scan` excepto `--js
 | `--group-by <modo>` | Carpetas de la colección: `type` (REST / GraphQL), `method`, `path` o `none` | `type` |
 | `--sort <modo>` | `alpha` o `none` | `alpha` |
 
+### `routier diff`
+
+Compara una especificación OpenAPI base contra un escaneo actual del proyecto (o contra otro archivo OpenAPI) y clasifica los cambios de contrato en **breaking** y **non-breaking**.
+
+| Opción | Descripción | Por defecto |
+| --- | --- | --- |
+| `--cwd <ruta>` | Directorio del proyecto | `.` |
+| `--base <archivo>` | Archivo OpenAPI JSON de referencia | `<out>/routier-openapi.json` |
+| `--head <archivo>` | Archivo OpenAPI JSON nuevo (si se omite, escanea el código) | escaneo en vivo |
+| `--framework <nombre>` | `auto`, `next`, `express`, `fastify` o `nestjs` | `auto` |
+| `--graphql-schema <ruta>` | Archivo de schema GraphQL explícito | autodetectado |
+| `--exclude <globs...>` | Patrones glob a ignorar | — |
+| `--format <formato>` | `text`, `markdown` o `json` | `text` |
+| `--json` | Atajo para `--format json` | — |
+| `--fail-on-breaking` | Termina con código `1` si hay cambios *breaking* | — |
+| `--fail-on-changes` | Termina con código `1` si existe cualquier diferencia respecto a la base | — |
+
 Ejemplos:
 
 ```bash
@@ -153,6 +170,8 @@ routier export --format openapi
 routier export --framework express --cwd ./apps/api
 routier export --format postman --group-by method --out ./collections
 routier scan --json > routes.json
+routier diff --fail-on-breaking
+routier diff --base ./main-openapi.json --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 ## Archivo de configuración
@@ -185,7 +204,7 @@ const openapi = generateOpenAPI(scan, { baseUrl: 'https://api.example.com', titl
 const postman = generatePostmanCollection(openapi, { baseUrl: 'https://api.example.com', groupBy: 'method' });
 ```
 
-También se exportan `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` y todos los tipos de TypeScript (`ScanResult`, `Endpoint`, `JsonSchema`, …).
+También se exportan `diffOpenAPI`, `formatDiffMarkdown`, `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` y todos los tipos de TypeScript (`ScanResult`, `Endpoint`, `JsonSchema`, `ApiDiffResult`, …).
 
 ## Limitaciones
 

@@ -146,6 +146,23 @@ Generates the output files. Accepts every `scan` option except `--json`, plus:
 | `--group-by <mode>` | Collection folders: `type` (REST / GraphQL), `method`, `path` or `none` | `type` |
 | `--sort <mode>` | `alpha` or `none` | `alpha` |
 
+### `routier diff`
+
+Compares a baseline OpenAPI specification against a live scan of the project (or against another OpenAPI file) and classifies contract changes into **breaking** and **non-breaking**.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--cwd <path>` | Project directory | `.` |
+| `--base <file>` | Baseline OpenAPI JSON file | `<out>/routier-openapi.json` |
+| `--head <file>` | Target OpenAPI JSON file (omit to scan source code) | live scan |
+| `--framework <name>` | `auto`, `next`, `express`, `fastify` or `nestjs` | `auto` |
+| `--graphql-schema <path>` | Explicit GraphQL schema file | auto-detected |
+| `--exclude <globs...>` | Glob patterns to skip | — |
+| `--format <format>` | `text`, `markdown` or `json` | `text` |
+| `--json` | Shorthand for `--format json` | — |
+| `--fail-on-breaking` | Exit with code `1` if breaking changes are detected | — |
+| `--fail-on-changes` | Exit with code `1` if any API drift/change is detected | — |
+
 Examples:
 
 ```bash
@@ -153,6 +170,8 @@ routier export --format openapi
 routier export --framework express --cwd ./apps/api
 routier export --format postman --group-by method --out ./collections
 routier scan --json > routes.json
+routier diff --fail-on-breaking
+routier diff --base ./main-openapi.json --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 ## Configuration file
@@ -185,7 +204,7 @@ const openapi = generateOpenAPI(scan, { baseUrl: 'https://api.example.com', titl
 const postman = generatePostmanCollection(openapi, { baseUrl: 'https://api.example.com', groupBy: 'method' });
 ```
 
-Also exported: `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` and all the TypeScript types (`ScanResult`, `Endpoint`, `JsonSchema`, …).
+Also exported: `diffOpenAPI`, `formatDiffMarkdown`, `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` and all the TypeScript types (`ScanResult`, `Endpoint`, `JsonSchema`, `ApiDiffResult`, …).
 
 ## Limitations
 
