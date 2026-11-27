@@ -277,6 +277,16 @@ async function resolveMountTarget(
   return routerNodesOf(targetInfo);
 }
 
+function mergeAuth(current: AuthRequirement | undefined, next: AuthRequirement | undefined): AuthRequirement | undefined {
+  if (!next) return current;
+  if (!current) return next;
+  // Un bearer genérico (detectado por nombre de middleware) no debe pisar una sesión ya inferida.
+  if (current.type === 'session' && next.type === 'bearer') return current;
+  if (current.type === 'bearer' && current.optional && next.type === 'bearer' && !next.optional) return next;
+  if (current.type === 'bearer' && !current.optional && next.type === 'bearer' && next.optional) return current;
+  return next;
+}
+
 export async function scanExpressRoutes(options: AdapterOptions): Promise<AdapterResult> {
   const cwd = path.resolve(options.cwd);
   const loader = new SourceLoader(cwd);
@@ -314,9 +324,9 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
           } else {
             const cookieAuth = await authDetector.cookieAuthFromMiddleware(arg, info.absolute);
             if (cookieAuth) {
-              edgeAuth = cookieAuth;
+              edgeAuth = mergeAuth(edgeAuth, cookieAuth);
             } else if (isAuthMiddleware(arg.split('(')[0])) {
-              edgeAuth ??= /optional/i.test(arg) ? { type: 'bearer', optional: true } : { type: 'bearer' };
+              edgeAuth = mergeAuth(edgeAuth, /optional/i.test(arg) ? { type: 'bearer', optional: true } : { type: 'bearer' });
             }
           }
         }
@@ -325,7 +335,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
           if (/\/graphql$/.test(mount.prefix)) {
             graphqlEndpoints.push({ path: normalizeRoutePath(mount.prefix), methods: ['POST'], fileType: 'graphql', sourceFile: info.file, router: 'express' });
           } else if (edgeAuth && !mount.prefix) {
-            nodeAuth.set(parent, edgeAuth);
+            nodeAuth.set(parent, mergeAuth(nodeAuth.get(parent), edgeAuth)!);
           }
           continue;
         }
@@ -346,11 +356,11 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
       warnings.push(`Circular router mount detected at ${node.replace('#', ' -> ')}.`);
       return;
     }
-    const withAuth = nodeAuth.get(node) ?? auth;
+    const withAuth = mergeAuth(auth, nodeAuth.get(node));
     pushTo(placements, node, { prefix, auth: withAuth });
     const nextTrail = new Set(trail).add(node);
     for (const edge of edges.get(node) ?? []) {
-      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), edge.auth ?? withAuth, nextTrail);
+      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), mergeAuth(withAuth, edge.auth), nextTrail);
     }
   };
 

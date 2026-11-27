@@ -131,7 +131,7 @@ export class AuthDetector {
       if (pattern.test(code)) return library;
     }
     // Guard de express-session sobre cualquier propiedad (`req.session?.accountId` + `401`).
-    if (/\b(?:req|request)\s*\.\s*session\s*\??\.\s*[\w$]+\b(?!\s*=[^=])/.test(code) && /\b401\b/.test(code)) {
+    if (/\b(?:req|request)\s*\.\s*session\s*\??\.\s*[\w$]+(?![\w$])(?!\s*(?:=[^=]|\(|\?\.\s*\())/.test(code) && /\b401\b/.test(code)) {
       return 'node-session';
     }
     if (AUTH_CALL.test(code)) {
@@ -252,9 +252,10 @@ export class AuthDetector {
     if (call) {
       const callArgs = splitTopLevel(call[2]);
       fn.params.forEach((param, idx) => {
-        const argVal = callArgs[idx]?.trim();
+        const rawArg = callArgs[idx]?.trim();
+        const argVal = rawArg && rawArg !== 'undefined' ? rawArg : param.defaultValue;
         if (param.name && argVal && (/^['"`]/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
-          body = body.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+          body = body.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), () => argVal);
         }
       });
     }

@@ -80,3 +80,14 @@ test('scanNextRoutes detects Payload CMS session auth, 200 NextResponse.json/new
   assert.ok(post?.responses?.[503]);
   assert.equal(post?.responses?.[200]?.schema?.properties?.at?.format, 'date-time');
 });
+
+test('scanNextRoutes binds omitted default parameters in response helper wrappers', async () => {
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/helper-defaults') });
+  const items = routes.find((r) => r.path === '/api/items');
+  assert.ok(items);
+
+  const post = items.methodsMetadata?.POST;
+  assert.ok(post?.responses?.[400]);
+  assert.ok(post?.responses?.[201]);
+  assert.equal(post?.responses?.[400]?.schema?.properties?.error?.type, 'string');
+});

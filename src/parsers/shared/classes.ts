@@ -423,7 +423,7 @@ export async function expandDecorators(
     factory.params.forEach((paramName, idx) => {
       const argVal = callArgs[idx]?.trim();
       if (argVal && (/^['"`]/.test(argVal) || /^-?\d/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
-        body = body.replace(new RegExp(`\\b${paramName.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+        body = body.replace(new RegExp(`\\b${paramName.replace(/\$/g, '\\$')}\\b`, 'g'), () => argVal);
       }
     });
     const match = /\bapplyDecorators\s*\(/.exec(body);

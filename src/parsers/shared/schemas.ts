@@ -208,7 +208,14 @@ async function extractEnumMemberMap(
   enumName: string,
   filePath: string,
   loader: SourceLoader,
+  depth = 0,
+  seen: Set<string> = new Set(),
 ): Promise<Record<string, string | number> | null> {
+  if (depth > MAX_DEPTH) return null;
+  const visitKey = `${filePath}#${enumName}`;
+  if (seen.has(visitKey)) return null;
+  seen.add(visitKey);
+
   const match = new RegExp(`(?:export\\s+)?(?:const\\s+)?enum\\s+${enumName.replace(/\$/g, '\\$')}\\s*\\{`).exec(code);
   if (match) {
     const open = match.index + match[0].length - 1;
@@ -237,7 +244,7 @@ async function extractEnumMemberMap(
   const targetCode = target ? await loader.load(target) : null;
   if (!target || !targetCode) return null;
   const key = binding.imported === 'default' || binding.imported === '*' ? enumName : binding.imported;
-  return extractEnumMemberMap(targetCode, key, target, loader);
+  return extractEnumMemberMap(targetCode, key, target, loader, depth + 1, seen);
 }
 
 async function extractEnumValues(

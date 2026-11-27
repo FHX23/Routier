@@ -62,9 +62,10 @@ export async function resolveHandlerFunction(expression: string, ctx: HandlerCon
         if (factory) {
           let boundBody = factory.body;
           factory.params.forEach((param, idx) => {
-            const argVal = callArgs[idx]?.trim();
+            const rawArg = callArgs[idx]?.trim();
+            const argVal = rawArg && rawArg !== 'undefined' ? rawArg : param.defaultValue;
             if (param.name && argVal && (/^['"`]/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
-              boundBody = boundBody.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+              boundBody = boundBody.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), () => argVal);
             }
           });
           // Curried wrapper: `return (req, res, next) => ...`

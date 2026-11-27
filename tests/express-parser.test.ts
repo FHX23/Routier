@@ -127,3 +127,31 @@ test('detects express-session guards, Passport cookie-JWT strategies and expande
   assert.ok(ternary?.responses?.[200]);
   assert.ok(ternary?.responses?.[503]);
 });
+
+test('terminates cleanly on circular enum imports without RangeError', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/enum-cycle') });
+  const status = endpoints.find((endpoint) => endpoint.path === '/status');
+  assert.ok(status);
+  assert.deepEqual(status.methods, ['POST']);
+  assert.ok(status.methodsMetadata?.POST?.responses?.[200]);
+});
+
+test('preserves session auth across subsequent bearer middleware, handles $-safe strategy args, and ignores session.destroy/assignment guards', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/express-auth-edge') });
+  const byRoute = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  const settings = byRoute.get('/admin/settings')?.methodsMetadata?.GET;
+  assert.deepEqual(settings?.auth, { type: 'session', cookie: 'connect.sid' });
+
+  const audit = byRoute.get('/parent/child/audit')?.methodsMetadata?.GET;
+  assert.deepEqual(audit?.auth, { type: 'session', cookie: 'connect.sid' });
+
+  const logout = byRoute.get('/logout')?.methodsMetadata?.POST;
+  assert.equal(logout?.auth, undefined);
+
+  const loginDollar = byRoute.get('/login-dollar')?.methodsMetadata?.POST;
+  assert.equal(loginDollar?.auth, undefined);
+
+  const cookieDollar = byRoute.get('/cookie-dollar')?.methodsMetadata?.GET;
+  assert.deepEqual(cookieDollar?.auth, { type: 'session', cookie: 'sid_cookie' });
+});

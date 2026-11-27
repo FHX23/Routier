@@ -317,12 +317,17 @@ function substituteCallArgs(fn: FunctionInfo, callArgs: string[]): string {
   let body = fn.body;
   fn.params.forEach((param, idx) => {
     if (!param.name) return;
-    const argVal = callArgs[idx]?.trim();
+    const rawArg = callArgs[idx]?.trim();
+    const argVal = rawArg && rawArg !== 'undefined' ? rawArg : param.defaultValue;
     if (argVal && !['res', 'response', 'reply', 'req', 'request'].includes(argVal)) {
       const escaped = param.name.replace(/\$/g, '\\$');
       // Expandir shorthand `{ status }` -> `{ status: status }` antes de sustituir el valor.
-      body = body.replace(new RegExp(`([{,]\\s*)${escaped}(?=\\s*[,}])`, 'g'), `$1${param.name}: ${param.name}`);
-      body = body.replace(new RegExp(`(?<!\\.)\\b${escaped}\\b(?!\\s*:)`, 'g'), argVal);
+      body = body.replace(
+        new RegExp(`([{,]\\s*)${escaped}(?=\\s*[,}])`, 'g'),
+        (_, prefix: string) => `${prefix}${param.name}: ${param.name}`,
+      );
+      // Usar función de reemplazo para que `$` en `argVal` no active patrones (`$&`, `$$`).
+      body = body.replace(new RegExp(`(?<!\\.)\\b${escaped}\\b(?!\\s*:)`, 'g'), () => argVal);
     }
   });
   return body;

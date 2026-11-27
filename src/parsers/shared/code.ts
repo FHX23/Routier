@@ -337,6 +337,20 @@ export interface ParamInfo {
   type?: string;
   /** Claves destructuradas (`{ a, b: c }` -> `a`, `b`). */
   keys?: string[];
+  /** Valor por defecto si el parámetro es opcional (`status = 400`). */
+  defaultValue?: string;
+}
+
+function findDefaultEquals(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const current = text[i];
+    if (isLiteralStart(text, i)) { i = skipLiteral(text, i); continue; }
+    if ('({[<'.includes(current)) depth++;
+    else if (')}]>'.includes(current) && !(current === '>' && text[i - 1] === '=')) depth--;
+    else if (current === '=' && text[i + 1] !== '>' && text[i - 1] !== '=' && depth === 0) return i;
+  }
+  return -1;
 }
 
 /** Separa una lista de parámetros (`req: Request, { params }: Ctx, x = 1`) en nombres y tipos. */
@@ -344,16 +358,18 @@ export function parseParams(paramsText: string): ParamInfo[] {
   return splitTopLevel(paramsText).map((raw) => {
     let text = raw.replace(/^(?:@[\w$.]+(?:\([^)]*\))?\s*)+/, '').replace(/^(?:(?:public|private|protected|readonly|override)\s+)+/, '').trim();
     text = text.replace(/^\.\.\./, '');
-    // Separar el valor por defecto en el nivel superior.
-    const [withoutDefault] = splitTopLevel(text, '=');
+    // Separar el valor por defecto en el nivel superior (sin confundir con `=>`).
+    const eq = findDefaultEquals(text);
+    const withoutDefault = (eq === -1 ? text : text.slice(0, eq)).trim();
+    const defaultValue = eq === -1 ? undefined : text.slice(eq + 1).trim() || undefined;
     const colon = findTopLevelChar(withoutDefault, ':');
     const binding = (colon === -1 ? withoutDefault : withoutDefault.slice(0, colon)).trim().replace(/\?$/, '');
     const type = colon === -1 ? undefined : withoutDefault.slice(colon + 1).trim();
     if (binding.startsWith('{')) {
       const keys = splitTopLevel(binding.slice(1, -1)).map((part) => part.split(/[:=]/)[0].trim().replace(/^\.\.\./, '')).filter(Boolean);
-      return { name: null, type, keys };
+      return { name: null, type, keys, ...(defaultValue ? { defaultValue } : {}) };
     }
-    return { name: /^[\w$]+$/.test(binding) ? binding : null, type };
+    return { name: /^[\w$]+$/.test(binding) ? binding : null, type, ...(defaultValue ? { defaultValue } : {}) };
   });
 }
 
