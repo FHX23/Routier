@@ -51,6 +51,18 @@ export class CreateBatch3ItemDto {
   @IsDateString({ strict: true })
   scheduledAt!: string;
 
+  @ApiProperty({ example: '2024-05-20' })
+  @IsDateString({ strict: true })
+  startDate!: string;
+
+  @IsDateString({ strict: true })
+  @ApiPropertyOptional({ example: '2024-06-15' })
+  endDate?: string;
+
+  @ApiProperty({ example: '2024-05-20T10:30:00Z' })
+  @IsDateString({ strict: true })
+  publishedAt!: string;
+
   @IsRequiredEmail()
   contactEmail!: string;
 

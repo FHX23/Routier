@@ -115,3 +115,21 @@ test('supports OptionalJwtAuthGuard as optional bearer security and redirect Htt
   assert.ok(byRoute.get('/batch4/redirect-found')?.methodsMetadata?.GET?.responses?.[302]);
   assert.ok(byRoute.get('/batch4/redirect-moved')?.methodsMetadata?.GET?.responses?.[301]);
 });
+
+test('reconciles date-only @ApiProperty examples with @IsDateString() to format date', async () => {
+  const { endpoints } = await scanNestRoutes({ cwd: path.resolve('tests/fixtures/nest-batch3') });
+  const route = endpoints.find((e) => e.path === '/batch3');
+  assert.ok(route);
+
+  const post = route.methodsMetadata?.POST;
+  const props = post?.bodySchema?.properties;
+  assert.equal(props?.startDate?.format, 'date');
+  assert.equal(props?.endDate?.format, 'date');
+  assert.equal(props?.publishedAt?.format, 'date-time');
+  assert.equal(props?.scheduledAt?.format, 'date-time');
+
+  const exampleBody = JSON.parse(post!.body!);
+  assert.equal(exampleBody.startDate, '2024-05-20');
+  assert.equal(exampleBody.endDate, '2024-06-15');
+  assert.equal(exampleBody.publishedAt, '2024-05-20T10:30:00Z');
+});

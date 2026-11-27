@@ -680,6 +680,21 @@ async function propertySchema(member: ClassMember, ctx: TypeContext): Promise<{ 
     }
   }
 
+  // @IsDateString()/@IsISO8601()/Date asumen RFC 3339 date-time por defecto, pero si
+  // @ApiProperty({ example }) aporta una fecha ISO solo-día (YYYY-MM-DD) hay que refinar a
+  // format: 'date' para que el schema y el ejemplo sean válidos entre sí en OpenAPI.
+  if (schema.format === 'date-time' && typeof schema.example === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(schema.example)) {
+    schema = { ...schema, format: 'date' };
+  } else if (
+    schema.type === 'array'
+    && schema.items?.format === 'date-time'
+    && Array.isArray(schema.example)
+    && schema.example.length > 0
+    && schema.example.every((item) => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item))
+  ) {
+    schema = { ...schema, items: { ...schema.items, format: 'date' } };
+  }
+
   return { schema, optional };
 }
 
