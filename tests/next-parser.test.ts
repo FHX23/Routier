@@ -64,3 +64,19 @@ test('scanNextRoutes handles formData primitive casts and Zod v4 nullish, 2-arg 
   assert.equal(props?.code?.anyOf?.length, 2);
   assert.ok(props?.meta);
 });
+
+test('scanNextRoutes detects Payload CMS session auth, 200 NextResponse.json/new NextResponse, ternary status and response wrappers', async () => {
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/next-batch4') });
+  const orders = routes.find((r) => r.path === '/api/orders');
+  assert.ok(orders);
+
+  const get = orders.methodsMetadata?.GET;
+  assert.deepEqual(get?.auth, { type: 'session', cookie: 'payload-token' });
+  assert.ok(get?.responses?.[200]);
+
+  const post = orders.methodsMetadata?.POST;
+  assert.ok(post?.responses?.[200]);
+  assert.ok(post?.responses?.[422]);
+  assert.ok(post?.responses?.[503]);
+  assert.equal(post?.responses?.[200]?.schema?.properties?.at?.format, 'date-time');
+});

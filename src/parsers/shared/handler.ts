@@ -203,7 +203,11 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
     const isMiddleware = index < handlers.length - 1;
     const name = handler.trim().split('(')[0];
 
-    if (isMiddleware && isAuthMiddleware(name)) {
+    if (isMiddleware && options.authDetector) {
+      const cookieAuth = await options.authDetector.cookieAuthFromMiddleware(handler, options.filePath);
+      if (cookieAuth) auth = cookieAuth;
+    }
+    if (isMiddleware && isAuthMiddleware(name) && auth?.type !== 'session') {
       // `auth.optional` / `optionalAuth` no exige token; `auth.required`, `requireAuth`, `auth()` sí.
       const optional = /optional/i.test(handler);
       if (!auth || (auth.type === 'bearer' && auth.optional && !optional)) {
@@ -253,7 +257,7 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
       querySchema = trackedQuery.schema;
     }
 
-    if (!isMiddleware && options.authDetector && (!auth || auth.type === 'bearer' && auth.optional)) {
+    if (options.authDetector && (!auth || auth.type === 'bearer')) {
       const session = await options.authDetector.sessionRequirement(handlerBody, resolvedFn.filePath);
       if (session) auth = session;
     }

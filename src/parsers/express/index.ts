@@ -1,6 +1,6 @@
 import fg from 'fast-glob';
 import path from 'node:path';
-import type { Endpoint, HttpMethod } from '../../types.js';
+import type { AuthRequirement, Endpoint, HttpMethod } from '../../types.js';
 import type { AdapterOptions, AdapterResult } from '../index.js';
 import { findMatching, objectLiteralProps, parseImports, parseStringLiteral, resolveExportedLocal, splitTopLevel } from '../shared/code.js';
 import { AuthDetector } from '../shared/auth.js';
@@ -46,7 +46,7 @@ interface FileInfo {
 interface Edge {
   child: string;
   prefix: string;
-  auth: boolean;
+  auth?: AuthRequirement;
 }
 
 function pathsFromArg(arg: string): string[] | null {
@@ -298,7 +298,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
   // Grafo de montajes: padre -> hijos con prefijo; también middlewares de auth por router.
   const edges = new Map<string, Edge[]>();
   const children = new Set<string>();
-  const nodeAuth = new Set<string>();
+  const nodeAuth = new Map<string, AuthRequirement>();
   const graphqlEndpoints: Endpoint[] = [];
 
   for (const info of files.values()) {
@@ -306,13 +306,18 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
       const parent = nodeId(info.file, receiver);
       for (const mount of mounts) {
         const targets: string[] = [];
-        let edgeAuth = false;
+        let edgeAuth: AuthRequirement | undefined;
         for (const arg of mount.args) {
           const resolved = await resolveMountTarget(arg, info, files, loader, cwd);
           if (resolved.length > 0) {
             targets.push(...resolved);
-          } else if (isAuthMiddleware(arg.split('(')[0])) {
-            edgeAuth = true;
+          } else {
+            const cookieAuth = await authDetector.cookieAuthFromMiddleware(arg, info.absolute);
+            if (cookieAuth) {
+              edgeAuth = cookieAuth;
+            } else if (isAuthMiddleware(arg.split('(')[0])) {
+              edgeAuth ??= /optional/i.test(arg) ? { type: 'bearer', optional: true } : { type: 'bearer' };
+            }
           }
         }
 
@@ -320,7 +325,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
           if (/\/graphql$/.test(mount.prefix)) {
             graphqlEndpoints.push({ path: normalizeRoutePath(mount.prefix), methods: ['POST'], fileType: 'graphql', sourceFile: info.file, router: 'express' });
           } else if (edgeAuth && !mount.prefix) {
-            nodeAuth.add(parent);
+            nodeAuth.set(parent, edgeAuth);
           }
           continue;
         }
@@ -335,30 +340,30 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
   }
 
   // Recorre desde las raíces (routers que nadie monta) acumulando prefijos.
-  const placements = new Map<string, { prefix: string; auth: boolean }[]>();
-  const visit = (node: string, prefix: string, auth: boolean, trail: Set<string>) => {
+  const placements = new Map<string, { prefix: string; auth?: AuthRequirement }[]>();
+  const visit = (node: string, prefix: string, auth: AuthRequirement | undefined, trail: Set<string>) => {
     if (trail.has(node)) {
       warnings.push(`Circular router mount detected at ${node.replace('#', ' -> ')}.`);
       return;
     }
-    const withAuth = auth || nodeAuth.has(node);
+    const withAuth = nodeAuth.get(node) ?? auth;
     pushTo(placements, node, { prefix, auth: withAuth });
     const nextTrail = new Set(trail).add(node);
     for (const edge of edges.get(node) ?? []) {
-      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), withAuth || edge.auth, nextTrail);
+      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), edge.auth ?? withAuth, nextTrail);
     }
   };
 
   const allNodes = [...files.values()].flatMap(routerNodesOf);
   for (const node of allNodes) {
-    if (!children.has(node)) visit(node, '', false, new Set());
+    if (!children.has(node)) visit(node, '', undefined, new Set());
   }
 
   const endpoints = new Map<string, Endpoint>();
   for (const info of files.values()) {
     for (const [receiver, registrations] of info.registrations) {
       const node = nodeId(info.file, receiver);
-      for (const placement of placements.get(node) ?? [{ prefix: '', auth: false }]) {
+      for (const placement of placements.get(node) ?? [{ prefix: '', auth: undefined }]) {
         for (const registration of registrations) {
           const routePath = normalizeRoutePath(placement.prefix, registration.path);
           const key = `${routePath} ${info.file}`;
@@ -380,7 +385,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
               method,
               handlers: registration.handlers,
               routeParams: routeParamsOf(routePath),
-              inheritedAuth: placement.auth ? { type: 'bearer' } : undefined,
+              inheritedAuth: placement.auth,
               authDetector,
             });
             if (meta) endpoint.methodsMetadata = { ...endpoint.methodsMetadata, [method]: meta };

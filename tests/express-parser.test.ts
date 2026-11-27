@@ -100,3 +100,30 @@ test('isolates pre-handler req.body reads, detects wrapped/curried Multer & req.
   assert.deepEqual(joiQuery?.querySchema?.properties?.status?.enum, ['alpha', 'beta']);
   assert.deepEqual(joiQuery?.querySchema?.required, ['status']);
 });
+
+test('detects express-session guards, Passport cookie-JWT strategies and expanded Express response patterns', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/express-batch4') });
+  const byRoute = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  const sessionProfile = byRoute.get('/session/profile')?.methodsMetadata?.GET;
+  assert.deepEqual(sessionProfile?.auth, { type: 'session', cookie: 'connect.sid' });
+  assert.ok(sessionProfile?.responses?.[200]);
+
+  const cookieMe = byRoute.get('/cookie/me')?.methodsMetadata?.GET;
+  assert.deepEqual(cookieMe?.auth, { type: 'session', cookie: 'auth_cookie' });
+  assert.equal(cookieMe?.responses?.[200]?.schema?.type, 'string');
+
+  const directSession = byRoute.get('/direct-session')?.methodsMetadata?.GET;
+  assert.deepEqual(directSession?.auth, { type: 'session', cookie: 'connect.sid' });
+  assert.ok(directSession?.responses?.[200]);
+
+  const stream = byRoute.get('/stream')?.methodsMetadata?.GET;
+  assert.ok(stream?.responses?.[200]);
+
+  const helper = byRoute.get('/helper')?.methodsMetadata?.POST;
+  assert.equal(helper?.responses?.[201]?.schema?.properties?.created?.type, 'boolean');
+
+  const ternary = byRoute.get('/ternary')?.methodsMetadata?.GET;
+  assert.ok(ternary?.responses?.[200]);
+  assert.ok(ternary?.responses?.[503]);
+});

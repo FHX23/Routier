@@ -119,3 +119,16 @@ test('OpenAPI, parseOpenAPI and Postman preserve response schemas and examples e
   assert.equal(Array.isArray(postItem.response), true);
   assert.equal(postItem.response.some((resp: any) => resp.code === 201 && resp.body.includes('123e4567-e89b-12d3-a456-426614174000')), true);
 });
+
+test('OpenAPI emits optional bearer security without 401 and redirect status descriptions', async () => {
+  const scan = await scanProject({ cwd: path.resolve('tests/fixtures/nest-batch4'), framework: 'nestjs' });
+  const openapi: any = generateOpenAPI(scan, { baseUrl: 'http://localhost:3000' });
+
+  const optOp = openapi.paths['/batch4/optional']?.get;
+  assert.deepEqual(optOp.security, [{}, { bearerAuth: [] }]);
+  assert.equal(optOp.responses['401'], undefined);
+
+  assert.equal(openapi.paths['/batch4/redirect-see-other']?.get?.responses['303']?.description, 'See other');
+  assert.equal(openapi.paths['/batch4/redirect-found']?.get?.responses['302']?.description, 'Found');
+  assert.equal(openapi.paths['/batch4/redirect-moved']?.get?.responses['301']?.description, 'Moved permanently');
+});

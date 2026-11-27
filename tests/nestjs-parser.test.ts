@@ -103,3 +103,15 @@ test('supports Prisma schema enums, numeric underscores, @IsIn, @ArrayMaxSize, {
   assert.equal(get?.querySchema?.properties?.page?.type, 'number');
   assert.equal(get?.querySchema?.properties?.search?.type, 'string');
 });
+
+test('supports OptionalJwtAuthGuard as optional bearer security and redirect HttpStatus codes', async () => {
+  const { endpoints } = await scanNestRoutes({ cwd: path.resolve('tests/fixtures/nest-batch4') });
+  const byRoute = new Map(endpoints.map((e) => [e.path, e]));
+
+  const opt = byRoute.get('/batch4/optional')?.methodsMetadata?.GET;
+  assert.deepEqual(opt?.auth, { type: 'bearer', optional: true });
+
+  assert.ok(byRoute.get('/batch4/redirect-see-other')?.methodsMetadata?.GET?.responses?.[303]);
+  assert.ok(byRoute.get('/batch4/redirect-found')?.methodsMetadata?.GET?.responses?.[302]);
+  assert.ok(byRoute.get('/batch4/redirect-moved')?.methodsMetadata?.GET?.responses?.[301]);
+});

@@ -1,6 +1,6 @@
 import fg from 'fast-glob';
 import path from 'node:path';
-import type { Endpoint, HttpMethod, JsonSchema, MethodMetadata, ResponseMetadata } from '../../types.js';
+import type { AuthRequirement, Endpoint, HttpMethod, JsonSchema, MethodMetadata, ResponseMetadata } from '../../types.js';
 import type { AdapterOptions, AdapterResult } from '../index.js';
 import { findMatching, objectLiteralProps, parseLiteralValue, parseStringLiteral, splitTopLevel } from '../shared/code.js';
 import {
@@ -208,10 +208,15 @@ function versionFromDecorators(decorators: Decorator[], controllerArgs?: string)
   return null;
 }
 
-function requiresAuth(decorators: Decorator[], swaggerCounts = true): boolean | null {
+function requiresAuth(decorators: Decorator[], swaggerCounts = true): AuthRequirement | false | null {
   if (decorators.some((decorator) => PUBLIC_DECORATORS.has(decorator.name))) return false;
-  if (swaggerCounts && decorators.some((decorator) => decorator.name === 'ApiBearerAuth')) return true;
-  if (decorators.some((decorator) => ['UseGuards', 'Auth', 'Authorized', 'Roles'].includes(decorator.name) && (decorator.name !== 'UseGuards' || AUTH_GUARD.test(decorator.args)))) return true;
+  if (swaggerCounts && decorators.some((decorator) => decorator.name === 'ApiBearerAuth')) return { type: 'bearer' };
+  const guard = decorators.find((decorator) =>
+    ['UseGuards', 'Auth', 'Authorized', 'Roles'].includes(decorator.name) && (decorator.name !== 'UseGuards' || AUTH_GUARD.test(decorator.args)));
+  if (guard) {
+    if (guard.name === 'UseGuards' && /optional/i.test(guard.args)) return { type: 'bearer', optional: true };
+    return { type: 'bearer' };
+  }
   return null;
 }
 
@@ -265,6 +270,11 @@ const HTTP_STATUS_CODES: Record<string, number> = {
   CREATED: 201,
   ACCEPTED: 202,
   NO_CONTENT: 204,
+  MOVED_PERMANENTLY: 301,
+  FOUND: 302,
+  SEE_OTHER: 303,
+  TEMPORARY_REDIRECT: 307,
+  PERMANENT_REDIRECT: 308,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,
@@ -359,7 +369,7 @@ async function inferMethodMetadata(
   member: ClassMember,
   method: HttpMethod,
   routePath: string,
-  auth: boolean,
+  auth: AuthRequirement | undefined,
   filePath: string,
   loader: SourceLoader,
 ): Promise<MethodMetadata | undefined> {
@@ -454,7 +464,7 @@ async function inferMethodMetadata(
   const uploads = [...interceptors.matchAll(/(File|Files|AnyFiles|FileFields)Interceptor\s*\(\s*(?:(['"`])([\w.-]+)\2)?/g)];
 
   const meta: MethodMetadata = {};
-  if (auth) meta.auth = { type: 'bearer' };
+  if (auth) meta.auth = auth;
   if (headers.length > 0) meta.headers = headers;
   if (query.length > 0) meta.query = query;
   applyQuerySchema(meta, querySchema);
@@ -497,7 +507,8 @@ export async function scanNestRoutes(options: AdapterOptions): Promise<AdapterRe
       const controllerDecorator = controllerDecorators.find((decorator) => decorator.name === 'Controller')!;
       const controllerPaths = pathsFromDecorator(controllerDecorator.args);
       // Con middlewares de auth por rutas, @ApiBearerAuth es solo documentación de Swagger.
-      const controllerAuth = requiresAuth(controllerDecorators, !hasMiddlewareAuth) ?? false;
+      const controllerAuthReq = requiresAuth(controllerDecorators, !hasMiddlewareAuth);
+      const controllerAuth = controllerAuthReq || undefined;
       const controllerVersion = versionFromDecorators(controllerDecorators, controllerDecorator.args);
 
       for (const rawMember of scanClassMembers(controller.body)) {
@@ -528,7 +539,11 @@ export async function scanNestRoutes(options: AdapterOptions): Promise<AdapterRe
             for (const method of methods) {
               if (endpoint.methods.includes(method)) continue;
               endpoint.methods.push(method);
-              const auth = methodAuth ?? (controllerAuth || (hasMiddlewareAuth && matchesRule(normalizeRoutePath(versionSegment, relativePath), method, controller.name)) || (hasMiddlewareAuth && matchesRule(relativePath, method, controller.name)));
+              const inheritedRuleAuth: AuthRequirement | undefined =
+                hasMiddlewareAuth && (matchesRule(normalizeRoutePath(versionSegment, relativePath), method, controller.name) || matchesRule(relativePath, method, controller.name))
+                  ? { type: 'bearer' }
+                  : undefined;
+              const auth = methodAuth === false ? undefined : (methodAuth ?? controllerAuth ?? inheritedRuleAuth);
               const meta = await inferMethodMetadata(member, method, routePath, auth, source.absolute, loader);
               if (meta) endpoint.methodsMetadata = { ...endpoint.methodsMetadata, [method]: meta };
             }

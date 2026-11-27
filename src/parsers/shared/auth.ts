@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import fg from 'fast-glob';
 import path from 'node:path';
 import type { AuthRequirement } from '../../types.js';
-import { findFunction, parseImports, parseStringLiteral, resolveExportedLocal } from './code.js';
+import { findFunction, findMatching, objectLiteralProps, parseImports, parseStringLiteral, resolveExportedLocal, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
 
 /**
@@ -10,7 +10,7 @@ import type { SourceLoader } from './source.js';
  * importados que llaman a la librería de sesión y el middleware/proxy de Next.js.
  */
 
-type SessionLibrary = 'next-auth' | 'better-auth' | 'clerk' | 'supabase' | 'lucia' | 'iron-session' | 'node-session';
+type SessionLibrary = 'next-auth' | 'better-auth' | 'clerk' | 'supabase' | 'lucia' | 'iron-session' | 'node-session' | 'payload';
 
 const SESSION_PATTERNS: [RegExp, SessionLibrary][] = [
   [/\bauth\s*\.\s*api\s*\.\s*getSession\s*\(/, 'better-auth'],
@@ -21,6 +21,7 @@ const SESSION_PATTERNS: [RegExp, SessionLibrary][] = [
   [/\bsupabase\s*\.\s*auth\s*\.\s*getUser\s*\(/, 'supabase'],
   [/\bvalidateRequest\s*\(\s*\)/, 'lucia'],
   [/\bgetIronSession\s*\(/, 'iron-session'],
+  [/\bpayload\s*\.\s*auth\s*\(/, 'payload'],
   // Solo cuando se verifica la sesión (no cuando se asigna, como en un login).
   [/(?:!\s*|if\s*\(\s*)(?:req|request)\s*\.\s*session\b|(?:req|request)\s*\.\s*session\s*\??\.\s*(?:user|userId|passport)\b(?!\s*=[^=])\s*(?:\)|&&|\|\||===|!==|\?\?)/, 'node-session'],
 ];
@@ -36,6 +37,7 @@ const COOKIE_BY_LIBRARY: Record<SessionLibrary, string> = {
   lucia: 'auth_session',
   'iron-session': 'session',
   'node-session': 'connect.sid',
+  payload: 'payload-token',
 };
 
 async function readDeps(cwd: string): Promise<Record<string, string>> {
@@ -128,6 +130,10 @@ export class AuthDetector {
     for (const [pattern, library] of SESSION_PATTERNS) {
       if (pattern.test(code)) return library;
     }
+    // Guard de express-session sobre cualquier propiedad (`req.session?.accountId` + `401`).
+    if (/\b(?:req|request)\s*\.\s*session\s*\??\.\s*[\w$]+\b(?!\s*=[^=])/.test(code) && /\b401\b/.test(code)) {
+      return 'node-session';
+    }
     if (AUTH_CALL.test(code)) {
       const binding = imports.get('auth');
       if (binding) return binding.specifier.startsWith('@clerk') ? 'clerk' : 'next-auth';
@@ -135,6 +141,125 @@ export class AuthDetector {
       if (/\{\s*[^}]*\bauth\b[^}]*\}\s*=\s*NextAuth\s*\(/.test(code)) return 'next-auth';
     }
     return null;
+  }
+
+  private cookieJwtStrategies?: Promise<Map<string, string>>;
+
+  private extractCookieFromExtractor(expr: string, code: string, depth = 0): string | null {
+    if (depth > 3) return null;
+    const trimmed = expr.trim();
+    const directProp = /\b(?:cookies|signedCookies)\s*\??\.\s*([\w$]+)|\b(?:cookies|signedCookies)\s*\??\.\s*\[\s*['"`]([\w.-]+)['"`]\s*\]|\b(?:cookies|signedCookies)\s*\[\s*['"`]([\w.-]+)['"`]\s*\]/.exec(trimmed);
+    if (directProp) return directProp[1] ?? directProp[2] ?? directProp[3];
+
+    const fromExtractors = /ExtractJwt\s*\.\s*fromExtractors\s*\(\s*\[([\s\S]*?)\]\s*\)/.exec(trimmed);
+    if (fromExtractors) {
+      for (const item of splitTopLevel(fromExtractors[1])) {
+        const cookie = this.extractCookieFromExtractor(item, code, depth + 1);
+        if (cookie) return cookie;
+      }
+    }
+
+    if (/^[\w$]+$/.test(trimmed)) {
+      const fn = findFunction(code, trimmed);
+      if (fn) {
+        const fromFn = this.extractCookieFromExtractor(fn.body, code, depth + 1);
+        if (fromFn) return fromFn;
+      }
+      if (/\bcookies\b|\bsignedCookies\b/.test(fn?.body ?? '')) return 'jwt';
+    }
+    return null;
+  }
+
+  /** Escanea estrategias Passport JWT que leen el token desde cookies en lugar del header Bearer. */
+  private passportCookieStrategies(): Promise<Map<string, string>> {
+    this.cookieJwtStrategies ??= (async () => {
+      const strategies = new Map<string, string>();
+      const files = await fg(['**/*.{ts,js,mjs,cjs}'], {
+        cwd: this.cwd,
+        ignore: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/build/**', '**/out/**'],
+      });
+      for (const file of files) {
+        const code = await this.loader.load(path.join(this.cwd, file));
+        if (!code || !/passport\s*\.\s*use\s*\(/.test(code) || !/(?:JwtStrategy|passport-jwt)/.test(code)) continue;
+        for (const match of code.matchAll(/\bpassport\s*\.\s*use\s*\(/g)) {
+          const open = match.index! + match[0].length - 1;
+          const close = findMatching(code, open);
+          if (close === -1) continue;
+          const args = splitTopLevel(code.slice(open + 1, close));
+          const explicitName = args.length >= 2 ? parseStringLiteral(args[0]) : null;
+          const strategyName = explicitName ?? 'jwt';
+          const strategyExpr = explicitName ? args[1] : args[0];
+          if (!strategyExpr) continue;
+          const stratOpen = strategyExpr.indexOf('(');
+          const stratClose = stratOpen === -1 ? -1 : findMatching(strategyExpr, stratOpen);
+          if (stratOpen === -1 || stratClose === -1) continue;
+          const stratArgs = splitTopLevel(strategyExpr.slice(stratOpen + 1, stratClose));
+          const opts = stratArgs[0]?.trim() ?? '';
+          if (!opts.startsWith('{')) continue;
+          const extractor = objectLiteralProps(opts).get('jwtFromRequest');
+          if (!extractor) continue;
+          const cookie = this.extractCookieFromExtractor(extractor, code);
+          if (cookie) strategies.set(strategyName, cookie);
+        }
+      }
+      return strategies;
+    })();
+    return this.cookieJwtStrategies;
+  }
+
+  /** Detecta auth por cookie en middlewares de Express (`express-session` o Passport cookie-JWT, con wrapper de 1 nivel). */
+  async cookieAuthFromMiddleware(expression: string, filePath: string): Promise<AuthRequirement | undefined> {
+    const text = expression.trim();
+    if (!text) return undefined;
+    const strategies = await this.passportCookieStrategies();
+
+    const checkPassportCall = (code: string): AuthRequirement | undefined => {
+      for (const match of code.matchAll(/\bpassport\s*\.\s*authenticate\s*\(\s*(['"`])([^'"`]+)\1/g)) {
+        const cookie = strategies.get(match[2]);
+        if (cookie) return { type: 'session', cookie };
+      }
+      return undefined;
+    };
+
+    const directPassport = checkPassportCall(text);
+    if (directPassport) return directPassport;
+
+    const call = /^([\w$]+)\s*\(([\s\S]*)\)$/.exec(text);
+    const plain = /^([\w$]+)$/.exec(text);
+    const fnName = call?.[1] ?? plain?.[1];
+    if (!fnName) return undefined;
+
+    const code = (await this.loader.load(filePath)) ?? '';
+    let targetFile = filePath;
+    let fn = findFunction(code, fnName);
+    if (!fn) {
+      const binding = parseImports(code).get(fnName);
+      if (binding) {
+        const resolved = this.loader.resolve(filePath, binding.specifier);
+        const resolvedCode = resolved ? await this.loader.load(resolved) : null;
+        if (resolved && resolvedCode) {
+          targetFile = resolved;
+          const exported = binding.imported === 'default'
+            ? resolveExportedLocal(resolvedCode, 'default') ?? fnName
+            : resolveExportedLocal(resolvedCode, binding.imported) ?? binding.imported;
+          fn = findFunction(resolvedCode, exported);
+        }
+      }
+    }
+    if (!fn) return undefined;
+
+    let body = fn.body;
+    if (call) {
+      const callArgs = splitTopLevel(call[2]);
+      fn.params.forEach((param, idx) => {
+        const argVal = callArgs[idx]?.trim();
+        if (param.name && argVal && (/^['"`]/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
+          body = body.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+        }
+      });
+    }
+
+    return checkPassportCall(body) ?? await this.sessionRequirement(body, targetFile);
   }
 
   /**
