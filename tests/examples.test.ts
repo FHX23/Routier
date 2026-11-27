@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
 import { scanNextRoutes } from '../src/parsers/next/index.js';
+import { parseLiteralValue } from '../src/parsers/shared/code.js';
 import { exampleFromPattern, exampleFromSchema } from '../src/parsers/shared/examples.js';
 import { customerSchema } from './fixtures/next-validation/lib/validations/customer.js';
 
@@ -61,4 +62,13 @@ test('examples omit optional references and Date objects, and order date ranges'
 
   // Sin lista de obligatorios (body inferido por uso) no se omite nada.
   assert.deepEqual(exampleFromSchema({ type: 'object', properties: { userId: {}, role: {} } }), { userId: 'string', role: 'string' });
+});
+
+test('examples honor schema.example, maxItems, hex patterns and numeric underscores', () => {
+  assert.equal(parseLiteralValue('10_000_000'), 10000000);
+  assert.equal(exampleFromSchema({ type: 'string', example: 'custom-val' }), 'custom-val');
+  assert.deepEqual(exampleFromSchema({ type: 'array', items: { type: 'string' }, minItems: 5, maxItems: 2 }), ['string', 'string']);
+  assert.deepEqual(exampleFromSchema({ type: 'array', items: { type: 'string' }, maxItems: 0 }), []);
+  const hex = exampleFromPattern('^[0-9a-fA-F]+$', 24, 24);
+  assert.ok(hex && /^[0-9a-fA-F]{24}$/.test(hex));
 });

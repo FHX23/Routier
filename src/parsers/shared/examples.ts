@@ -273,6 +273,7 @@ function numberExample(schema: JsonSchema, name?: string): number {
 /** Genera un valor de ejemplo realista a partir de un JSON Schema inferido. */
 export function exampleFromSchema(schema: JsonSchema, name?: string, depth = 0): unknown {
   if (depth > MAX_DEPTH) return null;
+  if (schema.example !== undefined) return schema.example;
   if (schema.default !== undefined) return schema.default;
   if (schema.enum && schema.enum.length > 0) return schema.enum[0];
   if (schema.anyOf && schema.anyOf.length > 0) {
@@ -290,7 +291,8 @@ export function exampleFromSchema(schema: JsonSchema, name?: string, depth = 0):
     case 'boolean':
       return true;
     case 'array': {
-      const count = Math.max(1, schema.minItems ?? 1);
+      let count = Math.max(1, schema.minItems ?? 1);
+      if (schema.maxItems !== undefined) count = Math.min(count, Math.max(0, schema.maxItems));
       return Array.from({ length: count }, () => exampleFromSchema(schema.items ?? {}, name, depth + 1));
     }
     case 'object': {

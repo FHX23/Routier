@@ -6,6 +6,7 @@ import { findMatching, objectLiteralProps, parseLiteralValue, parseStringLiteral
 import {
   type ClassMember,
   type Decorator,
+  expandDecorators,
   findDecoratedClasses,
   readDecorators,
   scanClassMembers,
@@ -218,15 +219,40 @@ interface Param {
   decorators: Decorator[];
   name: string;
   type?: string;
+  optional: boolean;
 }
 
 function parseParams(params: string): Param[] {
   return splitTopLevel(params).map((raw) => {
     const { decorators, end } = readDecorators(raw, 0);
-    const rest = raw.slice(end).replace(/^(?:(?:public|private|protected|readonly)\s+)+/, '');
-    const match = /^([\w$]+)\??\s*(?::\s*([\s\S]+?))?(?:=[\s\S]*)?$/.exec(rest.trim());
-    return { decorators, name: match?.[1] ?? '', type: match?.[2]?.trim() };
+    const rest = raw.slice(end).replace(/^(?:(?:public|private|protected|readonly)\s+)+/, '').trim();
+    const match = /^([\w$]+)(\?)?\s*(?::\s*([\s\S]+?))?(?:=[\s\S]*)?$/.exec(rest);
+    const hasDefault = /=/.test(rest.slice((match?.[1]?.length ?? 0) + (match?.[2]?.length ?? 0)));
+    return {
+      decorators,
+      name: match?.[1] ?? '',
+      type: match?.[3]?.trim(),
+      optional: Boolean(match?.[2]) || hasDefault,
+    };
   });
+}
+
+function queryPipeSchema(args: string): JsonSchema | null {
+  if (/\bParseIntPipe\b/.test(args)) return { type: 'integer' };
+  if (/\bParseFloatPipe\b/.test(args)) return { type: 'number' };
+  if (/\bParseBoolPipe\b/.test(args)) return { type: 'boolean' };
+  if (/\bParseUUIDPipe\b/.test(args)) return { type: 'string', format: 'uuid' };
+  if (/\bParseArrayPipe\b/.test(args)) return { type: 'array', items: { type: 'string' } };
+  return null;
+}
+
+function mergeQuerySchema(base: JsonSchema | null, extra: JsonSchema): JsonSchema {
+  const required = [...(base?.required ?? []), ...(extra.required ?? [])];
+  return {
+    type: 'object',
+    properties: { ...base?.properties, ...extra.properties },
+    ...(required.length > 0 ? { required: [...new Set(required)] } : {}),
+  };
 }
 
 /** Schema Zod pasado a un pipe: `new ZodValidationPipe(createUserSchema)`. */
@@ -360,12 +386,22 @@ async function inferMethodMetadata(
       if (decorator.name === 'Headers' && key) addHeader(key);
 
       if (decorator.name === 'Query') {
-        if (key) addQuery(key);
-        else {
+        if (key) {
+          addQuery(key);
+          const pipeSchema = queryPipeSchema(decorator.args);
+          const typed = param.type ? await typeTextToSchema(param.type, ctx) : null;
+          const propSchema: JsonSchema = pipeSchema ?? (typed && (typed.schema.type || typed.schema.enum) ? typed.schema : { type: 'string' });
+          const isOptional = param.optional || Boolean(typed?.optional);
+          querySchema = mergeQuerySchema(querySchema, {
+            type: 'object',
+            properties: { [key]: propSchema },
+            ...(isOptional ? {} : { required: [key] }),
+          });
+        } else {
           const dto = param.type ? (await typeTextToSchema(param.type, ctx)).schema : null;
           const typed = Object.keys(dto?.properties ?? {});
           typed.forEach(addQuery);
-          if (typed.length > 0) querySchema = dto!;
+          if (typed.length > 0) querySchema = mergeQuerySchema(querySchema, dto!);
           // `@Query() query` sin tipo útil: seguir el objeto hasta el servicio (`this.service.findAll(query)`).
           if (typed.length === 0 && param.name && member.body) {
             (await inferTrackedQuery(member.body, [{ expr: param.name, path: [] }], { filePath, loader })).forEach(addQuery);
@@ -457,14 +493,17 @@ export async function scanNestRoutes(options: AdapterOptions): Promise<AdapterRe
 
   for (const source of sources) {
     for (const controller of findDecoratedClasses(source.code, 'Controller')) {
-      const controllerDecorator = controller.decorators.find((decorator) => decorator.name === 'Controller')!;
+      const controllerDecorators = await expandDecorators(controller.decorators, source.absolute, loader);
+      const controllerDecorator = controllerDecorators.find((decorator) => decorator.name === 'Controller')!;
       const controllerPaths = pathsFromDecorator(controllerDecorator.args);
       // Con middlewares de auth por rutas, @ApiBearerAuth es solo documentación de Swagger.
-      const controllerAuth = requiresAuth(controller.decorators, !hasMiddlewareAuth) ?? false;
-      const controllerVersion = versionFromDecorators(controller.decorators, controllerDecorator.args);
+      const controllerAuth = requiresAuth(controllerDecorators, !hasMiddlewareAuth) ?? false;
+      const controllerVersion = versionFromDecorators(controllerDecorators, controllerDecorator.args);
 
-      for (const member of scanClassMembers(controller.body)) {
-        if (member.kind !== 'method') continue;
+      for (const rawMember of scanClassMembers(controller.body)) {
+        if (rawMember.kind !== 'method') continue;
+        const expandedDecorators = await expandDecorators(rawMember.decorators, source.absolute, loader);
+        const member: ClassMember = { ...rawMember, decorators: expandedDecorators };
         const httpDecorator = member.decorators.find((decorator) => HTTP_DECORATORS[decorator.name]);
         if (!httpDecorator) continue;
 

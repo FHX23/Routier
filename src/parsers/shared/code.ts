@@ -165,7 +165,7 @@ export function parseLiteralValue(text: string): unknown {
   const trimmed = text.trim();
   const str = parseStringLiteral(trimmed);
   if (str !== null) return str;
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (/^-?\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?$/.test(trimmed)) return Number(trimmed.replace(/_/g, ''));
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
   if (trimmed === 'null') return null;

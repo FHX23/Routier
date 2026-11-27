@@ -1,8 +1,12 @@
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import fg from 'fast-glob';
 import type { JsonSchema } from '../../types.js';
-import { findMatching, findTopLevelChar, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, skipWhitespace, splitTopLevel } from './code.js';
+import { findFunction, findMatching, findTopLevelChar, objectLiteralProps, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, skipWhitespace, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
-import { interpretSchema } from './schemas.js';
-import { resolveSchemaByName } from './zod.js';
+import { interpretSchema, resolveLiteralList } from './schemas.js';
+import { resolveNumericConstant, resolveSchemaByName } from './zod.js';
 
 /**
  * Lectura estática de clases TypeScript con decoradores (controladores de NestJS y DTOs
@@ -265,7 +269,188 @@ const VALIDATOR_FORMATS: Record<string, JsonSchema> = {
   IsBoolean: { type: 'boolean' },
   IsPhoneNumber: { type: 'string' },
   IsJWT: { type: 'string', format: 'jwt' },
+  IsHexadecimal: { type: 'string', pattern: '^[0-9a-fA-F]+$' },
 };
+
+const prismaEnumCache = new WeakMap<SourceLoader, Map<string, Promise<Map<string, string[]>>>>();
+
+function parsePrismaEnums(schemaText: string): Map<string, string[]> {
+  const enums = new Map<string, string[]>();
+  for (const match of schemaText.matchAll(/^\s*enum\s+([\w$]+)\s*\{([^}]*)\}/gm)) {
+    const values: string[] = [];
+    for (const rawLine of match[2].split('\n')) {
+      const clean = rawLine.replace(/\/\/.*$/, '').trim();
+      if (!clean || clean.startsWith('@@')) continue;
+      const ident = /^([A-Za-z_][\w$]*)/.exec(clean);
+      if (ident) values.push(ident[1]);
+    }
+    if (values.length > 0) enums.set(match[1], values);
+  }
+  return enums;
+}
+
+async function loadPrismaEnums(loader: SourceLoader, fromFile: string): Promise<Map<string, string[]>> {
+  let byLoader = prismaEnumCache.get(loader);
+  if (!byLoader) {
+    byLoader = new Map();
+    prismaEnumCache.set(loader, byLoader);
+  }
+  const cacheKey = path.dirname(path.resolve(fromFile));
+  let cached = byLoader.get(cacheKey);
+  if (!cached) {
+    cached = (async () => {
+      const merged = new Map<string, string[]>();
+      const root = path.resolve(loader.cwd);
+      const candidates: string[] = [];
+      let dir = path.resolve(fromFile);
+      dir = path.dirname(dir);
+      while (true) {
+        const direct = path.join(dir, 'prisma', 'schema.prisma');
+        if (existsSync(direct)) candidates.push(direct);
+        if (dir === root) break;
+        const parent = path.dirname(dir);
+        if (parent === dir || !parent.startsWith(root)) break;
+        dir = parent;
+      }
+      if (candidates.length === 0) {
+        const found = await fg(['**/prisma/schema.prisma', '**/*.prisma'], {
+          cwd: root,
+          ignore: ['**/node_modules/**', '**/dist/**', '**/build/**'],
+        });
+        for (const rel of found) candidates.push(path.join(root, rel));
+      }
+      for (const file of candidates) {
+        try {
+          const content = await readFile(file, 'utf-8');
+          for (const [name, values] of parsePrismaEnums(content)) {
+            if (!merged.has(name)) merged.set(name, values);
+          }
+        } catch {
+          // ignorar schemas ilegibles
+        }
+      }
+      return merged;
+    })();
+    byLoader.set(cacheKey, cached);
+  }
+  return cached;
+}
+
+const KNOWN_DECORATORS = new Set([
+  ...Object.keys(VALIDATOR_FORMATS),
+  'Controller', 'Get', 'Post', 'Put', 'Patch', 'Delete', 'Head', 'Options', 'All',
+  'UseGuards', 'UsePipes', 'UseInterceptors', 'UseFilters', 'HttpCode', 'Version', 'Header',
+  'Body', 'Query', 'Param', 'Headers', 'UploadedFile', 'UploadedFiles', 'Req', 'Request', 'Res', 'Response',
+  'Public', 'SkipAuth', 'AllowAnonymous', 'IsPublic', 'NoAuth',
+  'ApiTags', 'ApiBearerAuth', 'ApiProperty', 'ApiPropertyOptional', 'ApiResponse',
+  'ApiOkResponse', 'ApiCreatedResponse', 'ApiAcceptedResponse', 'ApiNoContentResponse',
+  'ApiBadRequestResponse', 'ApiUnauthorizedResponse', 'ApiForbiddenResponse', 'ApiNotFoundResponse',
+  'ApiConflictResponse', 'ApiUnprocessableEntityResponse', 'ApiInternalServerErrorResponse',
+  'IsOptional', 'IsNotEmpty', 'IsArray', 'IsIn', 'IsEnum', 'Type', 'Min', 'Max', 'IsPositive',
+  'MinLength', 'MaxLength', 'Length', 'ArrayMinSize', 'ArrayMaxSize', 'Matches', 'Equals',
+  'Transform', 'Expose', 'Exclude', 'ValidateNested',
+]);
+
+async function resolveDecoratorFactory(
+  name: string,
+  filePath: string,
+  loader: SourceLoader,
+  depth = 0,
+): Promise<{ params: string[]; body: string; filePath: string } | null> {
+  if (depth > 3) return null;
+  const code = await loader.load(filePath);
+  if (!code) return null;
+  const localFn = findFunction(code, name);
+  if (localFn) {
+    return {
+      params: localFn.params.map((p) => p.name ?? '').filter(Boolean),
+      body: localFn.body,
+      filePath,
+    };
+  }
+  const binding = parseImports(code).get(name);
+  if (!binding) return null;
+  const target = loader.resolve(filePath, binding.specifier);
+  if (!target) return null;
+  const targetCode = await loader.load(target);
+  if (!targetCode) return null;
+  const exported = binding.imported === 'default'
+    ? resolveExportedLocal(targetCode, 'default') ?? name
+    : resolveExportedLocal(targetCode, binding.imported) ?? binding.imported;
+  const targetFn = findFunction(targetCode, exported);
+  if (targetFn) {
+    return {
+      params: targetFn.params.map((p) => p.name ?? '').filter(Boolean),
+      body: targetFn.body,
+      filePath: target,
+    };
+  }
+  const re = await followReExports(exported, target, loader, 0);
+  if (re) {
+    const reFn = findFunction(re.code, re.name);
+    if (reFn) {
+      return {
+        params: reFn.params.map((p) => p.name ?? '').filter(Boolean),
+        body: reFn.body,
+        filePath: re.filePath,
+      };
+    }
+  }
+  return null;
+}
+
+/** Expande decoradores compuestos que llaman a `applyDecorators(...)` (DTOs, controladores y métodos). */
+export async function expandDecorators(
+  decorators: Decorator[],
+  filePath: string,
+  loader: SourceLoader,
+  depth = 0,
+): Promise<Decorator[]> {
+  if (depth > 3) return decorators;
+  const out: Decorator[] = [];
+  for (const decorator of decorators) {
+    if (KNOWN_DECORATORS.has(decorator.name)) {
+      out.push(decorator);
+      continue;
+    }
+    const factory = await resolveDecoratorFactory(decorator.name, filePath, loader);
+    if (!factory || !/\bapplyDecorators\s*\(/.test(factory.body)) {
+      out.push(decorator);
+      continue;
+    }
+    let body = factory.body;
+    const callArgs = splitTopLevel(decorator.args);
+    factory.params.forEach((paramName, idx) => {
+      const argVal = callArgs[idx]?.trim();
+      if (argVal && (/^['"`]/.test(argVal) || /^-?\d/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
+        body = body.replace(new RegExp(`\\b${paramName.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+      }
+    });
+    const match = /\bapplyDecorators\s*\(/.exec(body);
+    if (!match) {
+      out.push(decorator);
+      continue;
+    }
+    const open = match.index + match[0].length - 1;
+    const close = findMatching(body, open);
+    if (close === -1) {
+      out.push(decorator);
+      continue;
+    }
+    const inner: Decorator[] = [];
+    for (const item of splitTopLevel(body.slice(open + 1, close))) {
+      const parsed = /^@?([\w$.]+)\s*(?:\(([\s\S]*)\))?$/.exec(item.trim());
+      if (!parsed) continue;
+      inner.push({ name: parsed[1].split('.').pop()!, args: parsed[2] ?? '' });
+    }
+    if (inner.length === 0) {
+      out.push(decorator);
+      continue;
+    }
+    out.push(...(await expandDecorators(inner, factory.filePath, loader, depth + 1)));
+  }
+  return out;
+}
 
 interface TypeContext {
   filePath: string;
@@ -370,12 +555,28 @@ async function heritageSchema(heritage: string, ctx: TypeContext): Promise<JsonS
   }
 }
 
+function hasEachOption(args: string[]): boolean {
+  for (const arg of args) {
+    const trimmed = arg.trim();
+    if (!trimmed.startsWith('{')) continue;
+    if (objectLiteralProps(trimmed).get('each')?.trim() === 'true') return true;
+  }
+  return false;
+}
+
+function applyItemOrSelf(schema: JsonSchema, each: boolean, patch: Partial<JsonSchema>): JsonSchema {
+  if (!each) return { ...schema, ...patch };
+  const items: JsonSchema = { ...(schema.items ?? {}), ...patch };
+  return { ...schema, type: 'array', items };
+}
+
 async function propertySchema(member: ClassMember, ctx: TypeContext): Promise<{ schema: JsonSchema; optional: boolean }> {
-  const names = new Set(member.decorators.map((decorator) => decorator.name));
+  const decorators = await expandDecorators(member.decorators, ctx.filePath, ctx.loader);
+  const names = new Set(decorators.map((decorator) => decorator.name));
   let optional = member.optional || names.has('IsOptional') || names.has('ApiPropertyOptional');
   let schema: JsonSchema = {};
 
-  const typeDecorator = member.decorators.find((decorator) => decorator.name === 'Type');
+  const typeDecorator = decorators.find((decorator) => decorator.name === 'Type');
   const nestedClass = typeDecorator ? /=>\s*([\w$]+)/.exec(typeDecorator.args)?.[1] : undefined;
 
   if (member.type) {
@@ -388,39 +589,94 @@ async function propertySchema(member: ClassMember, ctx: TypeContext): Promise<{ 
     if (nested) schema = schema.type === 'array' ? { type: 'array', items: nested } : nested;
   }
 
-  for (const decorator of member.decorators) {
+  for (const decorator of decorators) {
+    const rawArgs = splitTopLevel(decorator.args).map((arg) => arg.trim());
+    const each = hasEachOption(rawArgs);
+
+    if (decorator.name === 'ApiProperty' || decorator.name === 'ApiPropertyOptional') {
+      const first = rawArgs[0] ?? '';
+      if (first.startsWith('{')) {
+        const props = objectLiteralProps(first);
+        if (props.get('required')?.trim() === 'false') optional = true;
+        const exampleRaw = props.get('example');
+        if (exampleRaw !== undefined) {
+          const exampleVal = parseLiteralValue(exampleRaw);
+          if (exampleVal !== undefined) schema = { ...schema, example: exampleVal };
+        }
+        const enumRaw = props.get('enum');
+        if (enumRaw !== undefined) {
+          const list = await resolveLiteralList(enumRaw, ctx.filePath, ctx.loader);
+          const enumValues = list ?? (await resolveTypeSchema(enumRaw.trim(), { ...ctx, depth: ctx.depth + 1 }))?.enum;
+          if (enumValues && enumValues.length > 0) {
+            schema = {
+              ...schema,
+              ...(schema.type ? {} : { type: typeof enumValues[0] === 'number' ? 'number' : 'string' }),
+              enum: enumValues,
+            };
+          }
+        }
+      }
+      continue;
+    }
+
     const format = VALIDATOR_FORMATS[decorator.name];
     if (format) {
-      schema = schema.type === 'array' && names.has('IsArray') ? { ...schema, items: { ...schema.items, ...format } } : { ...schema, ...format };
+      schema = applyItemOrSelf(schema, each || (schema.type === 'array' && names.has('IsArray')), format);
     }
     if (decorator.name === 'IsIn') {
-      const values = parseLiteralValue(splitTopLevel(decorator.args)[0] ?? '');
-      if (Array.isArray(values)) schema = { ...schema, enum: values };
+      const values = await resolveLiteralList(rawArgs[0] ?? '', ctx.filePath, ctx.loader);
+      if (values && values.length > 0) {
+        const inferredType = typeof values[0] === 'number' ? 'number' : typeof values[0] === 'boolean' ? 'boolean' : 'string';
+        schema = applyItemOrSelf(schema, each, {
+          ...(!each && schema.type && schema.type !== 'array' ? {} : { type: inferredType }),
+          enum: values,
+        });
+      }
     }
     if (decorator.name === 'IsEnum') {
-      const enumSchema = await resolveTypeSchema(splitTopLevel(decorator.args)[0]?.trim() ?? '', { ...ctx, depth: ctx.depth + 1 });
-      if (enumSchema?.enum) schema = { ...schema, type: 'string', enum: enumSchema.enum };
+      const enumSchema = await resolveTypeSchema(rawArgs[0] ?? '', { ...ctx, depth: ctx.depth + 1 });
+      if (enumSchema?.enum) schema = applyItemOrSelf(schema, each, { type: 'string', enum: enumSchema.enum });
     }
     if (decorator.name === 'IsArray' && schema.type !== 'array') schema = { type: 'array', items: schema.type ? schema : {} };
   }
 
-  // Restricciones (`@Min(1)`, `@Length(3, 20)`, `@Matches(/^\d+$/)`): los ejemplos las respetan.
-  for (const decorator of member.decorators) {
+  // Restricciones (`@Min(1)`, `@Length(3, 20)`, `@Matches(/^\d+$/)`, `@ArrayMaxSize(3)`, `@Equals('v1')`): los ejemplos las respetan.
+  for (const decorator of decorators) {
     const args = splitTopLevel(decorator.args).map((arg) => arg.trim());
-    const [first, second] = args.map((arg) => parseLiteralValue(arg));
-    const number = (value: unknown) => (typeof value === 'number' ? value : undefined);
+    const each = hasEachOption(args);
+    const firstLit = parseLiteralValue(args[0] ?? '');
+    const secondLit = parseLiteralValue(args[1] ?? '');
+    const resolveNum = async (raw: string | undefined, lit: unknown): Promise<number | undefined> => {
+      if (typeof lit === 'number') return lit;
+      if (!raw) return undefined;
+      const resolved = await resolveNumericConstant(raw, ctx.filePath, ctx.loader);
+      return resolved ?? undefined;
+    };
+    const n1 = await resolveNum(args[0], firstLit);
+    const n2 = await resolveNum(args[1], secondLit);
+    const targetType = each ? schema.items?.type : schema.type;
+    const litType: JsonSchema['type'] = typeof firstLit === 'string'
+      ? 'string'
+      : typeof firstLit === 'number'
+        ? 'number'
+        : typeof firstLit === 'boolean' ? 'boolean' : undefined;
     const constraints: Partial<JsonSchema> = {
-      Min: { minimum: number(first) },
-      Max: { maximum: number(first) },
-      IsPositive: { minimum: schema.type === 'integer' ? 1 : 0.01 },
-      MinLength: { minLength: number(first) },
-      MaxLength: { maxLength: number(first) },
-      Length: { minLength: number(first), maxLength: number(second) },
-      ArrayMinSize: { minItems: number(first) },
+      Min: { minimum: n1 },
+      Max: { maximum: n1 },
+      IsPositive: { minimum: targetType === 'integer' ? 1 : 0.01 },
+      MinLength: { minLength: n1 },
+      MaxLength: { maxLength: n1 },
+      Length: { minLength: n1, maxLength: n2 },
+      ArrayMinSize: { minItems: n1 },
+      ArrayMaxSize: { maxItems: n1 },
       Matches: { pattern: /^\/(.+)\/[a-z]*$/s.exec(args[0] ?? '')?.[1] },
+      Equals: firstLit !== undefined
+        ? { enum: [firstLit], ...(!targetType && litType ? { type: litType } : {}) }
+        : {},
     }[decorator.name] ?? {};
-    for (const [key, value] of Object.entries(constraints)) {
-      if (value !== undefined) schema = { ...schema, [key]: value };
+    const defined = Object.fromEntries(Object.entries(constraints).filter(([, value]) => value !== undefined));
+    if (Object.keys(defined).length > 0) {
+      schema = applyItemOrSelf(schema, each && decorator.name !== 'ArrayMinSize' && decorator.name !== 'ArrayMaxSize', defined);
     }
   }
 
@@ -569,6 +825,10 @@ export async function resolveTypeSchema(name: string, ctx: TypeContext): Promise
   if (!name || ctx.depth > MAX_DEPTH) return null;
   const found = await locate(name, ctx);
   if (!found) {
+    // Si el tipo proviene de `@prisma/client`, buscar `enum Name { ... }` en `prisma/schema.prisma`.
+    const enums = await loadPrismaEnums(ctx.loader, ctx.filePath);
+    const prismaValues = enums.get(name);
+    if (prismaValues) return { type: 'string', enum: prismaValues };
     return (await resolveSchemaByName(name, ctx.filePath, ctx.loader))
       ?? (await interpretSchema(name, ctx.filePath, ctx.loader));
   }
