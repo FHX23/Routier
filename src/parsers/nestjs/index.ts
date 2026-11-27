@@ -68,12 +68,26 @@ function configDefault(key: string, configSources: string[]): string | null {
   return null;
 }
 
-/** Resuelve el argumento de setGlobalPrefix: literal, `process.env.X || 'api'` o `config.get('app.apiPrefix')`. */
+/** Resuelve el argumento de setGlobalPrefix: literal, `process.env.X || 'api'` o `config.get('app.apiPrefix', 'api/v1')`. */
 function resolvePrefix(arg: string, configSources: string[]): string | null {
   const literal = parseStringLiteral(arg);
   if (literal !== null) return literal;
   const fallback = /(?:\|\||\?\?)\s*(['"`])([^'"`]*)\1\s*$/.exec(arg);
   if (fallback) return fallback[2];
+  const callOpen = arg.indexOf('(');
+  if (callOpen !== -1) {
+    const callClose = findMatching(arg, callOpen);
+    if (callClose !== -1) {
+      const [keyArg, defaultArg] = splitTopLevel(arg.slice(callOpen + 1, callClose));
+      const key = keyArg ? parseStringLiteral(keyArg) : null;
+      if (key) {
+        const fromConfig = configDefault(key.split('.').pop()!, configSources);
+        if (fromConfig !== null) return fromConfig;
+        const defaultLiteral = defaultArg ? parseStringLiteral(defaultArg) : null;
+        if (defaultLiteral !== null) return defaultLiteral;
+      }
+    }
+  }
   const configKey = /\(\s*(['"`])([^'"`]+)\1/.exec(arg);
   if (configKey) return configDefault(configKey[2].split('.').pop()!, configSources);
   return null;
@@ -128,7 +142,12 @@ function readAppSettings(sources: { file: string; code: string }[], configSource
     if (prefixCall) {
       const open = prefixCall.index + prefixCall[0].length - 1;
       const [arg, options] = splitTopLevel(code.slice(open + 1, findMatching(code, open)));
-      const prefix = arg ? resolvePrefix(arg.trim(), configSources) : null;
+      let prefixExpr = arg?.trim() ?? '';
+      if (/^[\w$]+$/.test(prefixExpr)) {
+        const init = new RegExp(`(?:const|let|var)\\s+${prefixExpr}\\s*(?::[^=]+)?=\\s*([^;\\n]+)`).exec(code);
+        if (init) prefixExpr = init[1].trim();
+      }
+      const prefix = prefixExpr ? resolvePrefix(prefixExpr, configSources) : null;
       if (prefix !== null) settings.globalPrefix = prefix;
       const exclude = objectLiteralProps(options?.trim() ?? '{}').get('exclude');
       if (exclude) {

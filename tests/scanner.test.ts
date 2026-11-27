@@ -40,3 +40,9 @@ test('every framework fixture produces an OpenAPI document with the expected ope
     assert.deepEqual(operation.security, [{ bearerAuth: [] }], `${name}: auth`);
   }
 });
+
+test('detectFrameworks returns empty list for unsupported web frameworks like Astro', async () => {
+  assert.deepEqual(await detectFrameworks(fixture('astro-app')), []);
+  const astroScan = await scanProject({ cwd: fixture('astro-app') });
+  assert.equal(astroScan.endpoints.length, 0);
+});

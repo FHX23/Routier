@@ -1,0 +1,7 @@
+{
+  "name": "orders-backend",
+  "version": "2.4.1",
+  "dependencies": {
+    "express": "^4.18.0"
+  }
+}

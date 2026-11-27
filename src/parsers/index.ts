@@ -8,6 +8,22 @@ import { scanNextRoutes } from './next/index.js';
 
 export const FRAMEWORKS: readonly Framework[] = ['next', 'express', 'fastify', 'nestjs'];
 
+// Frameworks web fuera del alcance de Routier: si el proyecto declara uno y ninguno soportado,
+// evitamos el fallback a todos los adapters para no generar falsos positivos sobre sus rutas.
+const UNSUPPORTED_WEB_FRAMEWORKS = new Set([
+  'astro',
+  '@sveltejs/kit',
+  'nuxt',
+  'hono',
+  'koa',
+  '@hapi/hapi',
+  'elysia',
+  '@adonisjs/core',
+  '@remix-run/node',
+  '@remix-run/react',
+  '@solidjs/start',
+]);
+
 export interface AdapterOptions {
   cwd: string;
   exclude?: string[];
@@ -51,7 +67,9 @@ export async function detectFrameworks(cwd: string): Promise<Framework[]> {
     if (deps.fastify) found.push('fastify');
   }
 
-  return found.length > 0 ? found : [...FRAMEWORKS];
+  if (found.length > 0) return found;
+  if (Object.keys(deps).some((dep) => UNSUPPORTED_WEB_FRAMEWORKS.has(dep))) return [];
+  return [...FRAMEWORKS];
 }
 
 export async function runAdapters(frameworks: Framework[], options: AdapterOptions): Promise<AdapterResult> {

@@ -60,3 +60,8 @@ test('uses Zod schemas passed to ZodValidationPipe', async () => {
   const login = routes.get('/api/v1/auth/login')!.methodsMetadata!.POST!;
   assert.deepEqual(JSON.parse(login.body!), { email: 'user@example.com', password: 'Passw0rd!123' });
 });
+
+test('resolves ConfigService.get(key, defaultValue) for setGlobalPrefix', async () => {
+  const { endpoints } = await scanNestRoutes({ cwd: path.resolve('tests/fixtures/nest-config-prefix') });
+  assert.deepEqual(endpoints.map((e) => e.path), ['/api/v1/tasks']);
+});

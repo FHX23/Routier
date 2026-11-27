@@ -23,3 +23,21 @@ test('scanNextRoutes detects app and pages router endpoints', async () => {
   assert.deepEqual(byPath.get('/api/specific')?.methods.sort(), ['DELETE', 'PATCH', 'PUT'].sort());
   assert.equal(byPath.get('/api/specific')?.router, 'pages');
 });
+
+test('scanNextRoutes discovers route.tsx, ignores Astro APIRoute files and scopes Pages Router query per method', async () => {
+  const astroRoutes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/astro-app') });
+  assert.equal(astroRoutes.length, 0);
+
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/next-batch1') });
+  const byPath = new Map(routes.map((route) => [route.path, route]));
+
+  assert.deepEqual(byPath.get('/api/widget')?.methods, ['GET']);
+  assert.equal(byPath.has('/api/astro-style'), false);
+
+  const scoped = byPath.get('/api/scoped');
+  assert.deepEqual(scoped?.methods.sort(), ['DELETE', 'GET', 'POST']);
+  assert.deepEqual(scoped?.methodsMetadata?.GET?.query, ['filter']);
+  assert.equal(scoped?.methodsMetadata?.POST?.query, undefined);
+  assert.deepEqual(scoped?.methodsMetadata?.DELETE?.query, ['force']);
+  assert.deepEqual(scoped?.methodsMetadata?.POST?.headers, ['Authorization']);
+});

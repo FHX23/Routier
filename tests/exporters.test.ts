@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { writeExports } from '../src/exporters/index.js';
 import { generateInsomniaExport } from '../src/exporters/insomnia.js';
 import { generatePostmanCollection } from '../src/exporters/postman.js';
 import { generateOpenAPI } from '../src/generators/openapi.js';
+import { scanProject } from '../src/scanner.js';
 import type { ScanResult } from '../src/types.js';
 
 const scan: ScanResult = {
@@ -133,4 +138,25 @@ test('exporters define variables for auth and custom headers and include query/p
   assert.deepEqual(request.parameters, [{ name: 'include', value: '', disabled: true }]);
   assert.deepEqual(request.pathParameters, [{ name: 'id', value: '' }]);
   assert.deepEqual(Object.keys(env.data).sort(), ['baseUrl', 'token', 'x_api_key']);
+});
+
+test('writeExports falls back to subproject package.json for OpenAPI info when monorepo root lacks name/version', async () => {
+  const cwd = path.resolve('tests/fixtures/monorepo-meta');
+  const scanResult = await scanProject({ cwd });
+  const outDir = await mkdtemp(path.join(os.tmpdir(), 'routier-monorepo-meta-'));
+  try {
+    await writeExports(scanResult, {
+      cwd,
+      outDir,
+      format: 'openapi',
+      baseUrl: 'http://localhost:3000',
+      groupBy: 'type',
+      sort: 'alpha',
+    });
+    const openapi = JSON.parse(await readFile(path.join(outDir, 'routier-openapi.json'), 'utf-8'));
+    assert.equal(openapi.info.title, 'orders-backend API');
+    assert.equal(openapi.info.version, '2.4.1');
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
 });

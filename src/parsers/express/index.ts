@@ -64,9 +64,9 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T) {
   map.set(key, [...(map.get(key) ?? []), value]);
 }
 
-/** Lee `.verb(args)` encadenados después de `index` (para `router.route('/x').get(...).post(...)`). */
-function readChain(code: string, index: number): { verb: string; args: string[] }[] {
-  const chain: { verb: string; args: string[] }[] = [];
+/** Lee `.verb(args)` encadenados después de `index` (para `router.route('/x').get(...).post(...)` o `router.use(...).use(...)`). */
+function readChain(code: string, index: number): { verb: string; args: string[]; close: number }[] {
+  const chain: { verb: string; args: string[]; close: number }[] = [];
   let i = index;
   while (true) {
     const next = /^\s*\.\s*([\w$]+)\s*\(/.exec(code.slice(i));
@@ -74,7 +74,7 @@ function readChain(code: string, index: number): { verb: string; args: string[] 
     const open = i + next[0].length - 1;
     const close = findMatching(code, open);
     if (close === -1) break;
-    chain.push({ verb: next[1], args: splitTopLevel(code.slice(open + 1, close)) });
+    chain.push({ verb: next[1], args: splitTopLevel(code.slice(open + 1, close)), close });
     i = close + 1;
   }
   return chain;
@@ -115,6 +115,17 @@ function handleCall(info: FileInfo, receiver: string, verb: string, args: string
 const ROUTER_CALL = /(?:\bexpress\s*\.\s*Router|(?<![\w$.])Router|\bexpress|\bnew\s+Router)\s*\(/g;
 const CHAIN_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all', 'use', 'route']);
 
+function walkChain(info: FileInfo, receiver: string, start: number) {
+  for (const link of readChain(info.code, start)) {
+    if (!CHAIN_VERBS.has(link.verb)) break;
+    if (link.verb === 'route') {
+      handleCall(info, receiver, 'route', link.args, link.close + 1);
+      break; // los eslabones siguientes pertenecen a la ruta devuelta por `.route()`
+    }
+    handleCall(info, receiver, link.verb, link.args, link.close + 1);
+  }
+}
+
 /**
  * Routers creados en una expresión y usados en cadena: `const api = Router().use(a).use(b)`,
  * `export default Router().use('/api', api)`, `module.exports = express.Router().get(...)`.
@@ -136,20 +147,7 @@ function analyseRouterExpressions(info: FileInfo) {
     else continue;
 
     info.routers.add(owner);
-    // Los eslabones se procesan en orden, con la posición real de cada uno para `.route()`.
-    let cursor = close + 1;
-    for (const link of chain) {
-      const dot = code.indexOf(`.${link.verb}`, cursor);
-      const linkOpen = code.indexOf('(', dot === -1 ? cursor : dot);
-      const linkClose = findMatching(code, linkOpen);
-      cursor = linkClose + 1;
-      if (!CHAIN_VERBS.has(link.verb)) break;
-      if (link.verb === 'route') {
-        handleCall(info, owner, 'route', link.args, cursor);
-        break; // los eslabones siguientes pertenecen a la ruta
-      }
-      handleCall(info, owner, link.verb, link.args, cursor);
-    }
+    walkChain(info, owner, close + 1);
   }
 }
 
@@ -201,6 +199,8 @@ export function analyseExpressFile(file: string, absolute: string, code: string)
     const close = findMatching(code, open);
     if (close === -1) continue;
     handleCall(info, receiver, verb, splitTopLevel(code.slice(open + 1, close)), close + 1);
+    // Seguir cadenas como `router.use('/a', rA).use('/b', rB)` o `router.post('/x', h1).get('/y', h2)`.
+    if (verb !== 'route') walkChain(info, receiver, close + 1);
   }
 
   analyseRouterExpressions(info);
@@ -237,6 +237,15 @@ async function resolveMountTarget(
 
   if (!inlineRequire && ident && !callee && (info.routers.has(ident) || info.registrations.has(ident) || info.mounts.has(ident))) {
     return [nodeId(info.file, ident)];
+  }
+
+  // Router anónimo inline dentro de `app.use('/prefix', Router().get(...))`.
+  if (/^(?:(?:express\s*\.\s*)?Router|express|new\s+Router)\s*\(/.test(text)) {
+    for (const router of info.routers) {
+      if (!router.startsWith('#anon@')) continue;
+      const idx = Number(router.slice('#anon@'.length));
+      if (info.code.slice(idx).startsWith(text)) return [nodeId(info.file, router)];
+    }
   }
 
   let specifier: string | null = null;

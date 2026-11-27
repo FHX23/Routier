@@ -1,7 +1,7 @@
 import fg from 'fast-glob';
 import path from 'node:path';
 import type { Endpoint, HttpMethod, MethodMetadata } from '../../types.js';
-import { findFunction, findFunctionBody } from '../shared/code.js';
+import { findFunction, findFunctionBody, findMatching } from '../shared/code.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
 import { inferFetchResponses, inferNodeResponses } from '../shared/response.js';
 import { SourceLoader } from '../shared/source.js';
@@ -99,6 +99,200 @@ function detectPagesRouterMethods(code: string): HttpMethod[] {
   return methods.length > 0 ? methods : ['GET', 'POST'];
 }
 
+/** Descarta endpoints de Astro (`APIRoute` o exports HTTP nombrados sin `export default` / `module.exports`). */
+function isAstroApiRoute(code: string): boolean {
+  if (/\bfrom\s+['"]astro(?:\/[^'"]*)?['"]|\brequire\s*\(\s*['"]astro(?:\/[^'"]*)?['"]\s*\)|\bAPIRoute\b/.test(code)) {
+    return true;
+  }
+  const hasNamedExports = detectAppRouterMethods(code).length > 0;
+  const hasDefaultExport = /\bexport\s+default\b|\bmodule\.exports\b|export\s*\{[^}]*\bas\s+default\b/.test(code);
+  return hasNamedExports && !hasDefaultExport;
+}
+
+function skipStatementOrBlock(code: string, start: number): { body: string; end: number } | null {
+  let i = start;
+  while (i < code.length && /\s/.test(code[i])) i++;
+  if (code[i] === '{') {
+    const close = findMatching(code, i);
+    if (close === -1) return null;
+    return { body: code.slice(i, close + 1), end: close + 1 };
+  }
+  // Sentencia simple sin llaves hasta `;` o fin de línea (p. ej. `if (req.method === 'GET') return res.end();`).
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let parenDepth = 0;
+  for (let j = i; j < code.length; j++) {
+    const ch = code[j];
+    const prev = code[j - 1];
+    if (inSingle) { if (ch === '\'' && prev !== '\\') inSingle = false; continue; }
+    if (inDouble) { if (ch === '"' && prev !== '\\') inDouble = false; continue; }
+    if (inTemplate) { if (ch === '`' && prev !== '\\') inTemplate = false; continue; }
+    if (ch === '\'') { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (parenDepth === 0 && (ch === ';' || ch === '\n')) {
+      return { body: code.slice(i, j + 1), end: j + 1 };
+    }
+  }
+  return { body: code.slice(i), end: code.length };
+}
+
+function methodFromCondition(cond: string): HttpMethod | null {
+  const m1 = /^\s*[\w$.]*\.method\s*={2,3}\s*['"`]([A-Z]+)['"`]\s*$/.exec(cond);
+  if (m1 && STANDARD_METHODS.includes(m1[1] as HttpMethod)) return m1[1] as HttpMethod;
+  const m2 = /^\s*['"`]([A-Z]+)['"`]\s*={2,3}\s*[\w$.]*\.method\s*$/.exec(cond);
+  if (m2 && STANDARD_METHODS.includes(m2[1] as HttpMethod)) return m2[1] as HttpMethod;
+  return null;
+}
+
+function sliceSwitchMethodBranches(code: string, target: HttpMethod): string {
+  const switchRe = /\bswitch\s*\(\s*[\w$.]*\.method\s*\)\s*\{/g;
+  let out = '';
+  let cursor = 0;
+  for (const match of code.matchAll(switchRe)) {
+    const idx = match.index!;
+    if (idx < cursor) continue;
+    const open = idx + match[0].length - 1;
+    const close = findMatching(code, open);
+    if (close === -1) continue;
+
+    out += code.slice(cursor, idx);
+    const body = code.slice(open + 1, close);
+    // Buscar `case 'X':` / `default:` a profundidad de llaves 0 dentro del switch.
+    const labels: { pos: number; end: number; method: HttpMethod | 'DEFAULT' }[] = [];
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let inTemplate = false;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      const prev = body[i - 1];
+      if (inSingle) { if (ch === '\'' && prev !== '\\') inSingle = false; continue; }
+      if (inDouble) { if (ch === '"' && prev !== '\\') inDouble = false; continue; }
+      if (inTemplate) { if (ch === '`' && prev !== '\\') inTemplate = false; continue; }
+      if (ch === '\'') { inSingle = true; continue; }
+      if (ch === '"') { inDouble = true; continue; }
+      if (ch === '`') { inTemplate = true; continue; }
+      if (ch === '{') { depth++; continue; }
+      if (ch === '}') { depth = Math.max(0, depth - 1); continue; }
+      if (depth === 0) {
+        const caseMatch = /^(?:case\s+['"`]([A-Z]+)['"`]\s*:|default\s*:)/.exec(body.slice(i));
+        if (caseMatch && (i === 0 || /[\s{};]/.test(body[i - 1]))) {
+          labels.push({
+            pos: i,
+            end: i + caseMatch[0].length,
+            method: caseMatch[1] ? (caseMatch[1] as HttpMethod) : 'DEFAULT',
+          });
+          i += caseMatch[0].length - 1;
+        }
+      }
+    }
+
+    if (labels.length === 0) {
+      out += code.slice(idx, close + 1);
+      cursor = close + 1;
+      continue;
+    }
+
+    // Agrupar fallthrough (`case 'PUT': case 'PATCH': { ... }`) y extraer solo las ramas del método objetivo.
+    let kept = '';
+    for (let k = 0; k < labels.length; k++) {
+      const groupMethods: (HttpMethod | 'DEFAULT')[] = [labels[k].method];
+      let bodyStart = labels[k].end;
+      while (k + 1 < labels.length && body.slice(bodyStart, labels[k + 1].pos).trim() === '') {
+        k++;
+        groupMethods.push(labels[k].method);
+        bodyStart = labels[k].end;
+      }
+      const nextPos = k + 1 < labels.length ? labels[k + 1].pos : body.length;
+      if (groupMethods.includes(target)) {
+        kept += body.slice(bodyStart, nextPos);
+      }
+    }
+    out += kept;
+    cursor = close + 1;
+  }
+  out += code.slice(cursor);
+  return out;
+}
+
+/**
+ * Recorta un handler de Pages Router al método HTTP consultado para evitar que `query`, `body`
+ * o `responses` de un método (`GET`) contaminen a otro (`POST`/`DELETE`) dentro del mismo archivo.
+ */
+function pagesHandlerSliceForMethod(code: string, target: HttpMethod): string {
+  const afterSwitch = sliceSwitchMethodBranches(code, target);
+  const ifRe = /\bif\s*\(/g;
+  let out = '';
+  let cursor = 0;
+
+  for (const match of afterSwitch.matchAll(ifRe)) {
+    const idx = match.index!;
+    if (idx < cursor) continue;
+    // Evitar tomar el `if` de un `else if` suelto que ya se procesó en la cadena anterior.
+    const prefix = afterSwitch.slice(cursor, idx);
+    if (/\belse\s*$/.test(prefix)) continue;
+
+    const open = idx + match[0].length - 1;
+    const close = findMatching(afterSwitch, open);
+    if (close === -1) continue;
+    const firstMethod = methodFromCondition(afterSwitch.slice(open + 1, close));
+    if (!firstMethod) continue;
+
+    const firstStmt = skipStatementOrBlock(afterSwitch, close + 1);
+    if (!firstStmt) continue;
+
+    const branches: { method: HttpMethod | 'ELSE' | null; body: string }[] = [
+      { method: firstMethod, body: firstStmt.body },
+    ];
+    let chainEnd = firstStmt.end;
+    let hasMethodBranch = true;
+
+    while (true) {
+      const rest = afterSwitch.slice(chainEnd);
+      const elseIf = /^\s*else\s+if\s*\(/.exec(rest);
+      if (elseIf) {
+        const nextOpen = chainEnd + elseIf[0].length - 1;
+        const nextClose = findMatching(afterSwitch, nextOpen);
+        if (nextClose === -1) break;
+        const condMethod = methodFromCondition(afterSwitch.slice(nextOpen + 1, nextClose));
+        const nextStmt = skipStatementOrBlock(afterSwitch, nextClose + 1);
+        if (!nextStmt) break;
+        if (!condMethod) hasMethodBranch = false;
+        branches.push({ method: condMethod, body: nextStmt.body });
+        chainEnd = nextStmt.end;
+        continue;
+      }
+      const elseOnly = /^\s*else\b/.exec(rest);
+      if (elseOnly) {
+        const nextStmt = skipStatementOrBlock(afterSwitch, chainEnd + elseOnly[0].length);
+        if (!nextStmt) break;
+        branches.push({ method: 'ELSE', body: nextStmt.body });
+        chainEnd = nextStmt.end;
+      }
+      break;
+    }
+
+    if (!hasMethodBranch) continue;
+
+    out += prefix;
+    const matching = branches.filter((b) => b.method === target);
+    if (matching.length > 0) {
+      out += matching.map((b) => b.body).join('\n');
+    } else {
+      const elseBranch = branches.find((b) => b.method === 'ELSE');
+      if (elseBranch) out += elseBranch.body;
+    }
+    cursor = chainEnd;
+  }
+
+  out += afterSwitch.slice(cursor);
+  return out;
+}
+
 interface InferContext {
   filePath: string;
   loader: SourceLoader;
@@ -151,7 +345,7 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
   const auth = new AuthDetector(cwd, loader);
   const endpoints: Endpoint[] = [];
 
-  const appRouterFiles = await fg(['**/app/**/route.{ts,js,mjs}'], { cwd, ignore });
+  const appRouterFiles = await fg(['**/app/**/route.{ts,js,tsx,jsx,mjs}'], { cwd, ignore });
   for (const file of appRouterFiles) {
     const segments = routeSegments(file, /(?:^|\/)app\//);
     if (!segments) continue;
@@ -206,14 +400,16 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
 
     const absolute = path.join(cwd, file);
     const code = (await loader.load(absolute)) ?? '';
+    if (isAstroApiRoute(code)) continue;
     const isGraphQL = isGraphQLPath(routePath);
     const methods: HttpMethod[] = isGraphQL ? ['POST'] : detectPagesRouterMethods(code);
 
-    // Pages Router expone un único handler: la inferencia se hace sobre todo el archivo.
+    // Pages Router expone un único handler: se recorta por método para aislar ramas `if`/`switch` sobre `req.method`.
     const methodsMetadata: Endpoint['methodsMetadata'] = {};
     if (!isGraphQL) {
       for (const method of methods) {
-        const meta = await inferMetadata(code, method, { filePath: absolute, loader, auth, routePath, router: 'pages' });
+        const sliced = pagesHandlerSliceForMethod(code, method);
+        const meta = await inferMetadata(sliced, method, { filePath: absolute, loader, auth, routePath, router: 'pages' });
         if (meta) methodsMetadata[method] = meta;
       }
     }

@@ -48,3 +48,21 @@ test('infers auth from middlewares, headers, query params and Zod bodies from va
   const patchBody = JSON.parse(routes.get('/api/posts/:id')!.methodsMetadata!.PATCH!.body!);
   assert.deepEqual(patchBody, { title: 'string', published: true });
 });
+
+test('resolves chained .use() mounts, chained route methods and inline chained Router()', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/express-chained') });
+  const byRoute = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  assert.deepEqual([...byRoute.keys()].sort(), [
+    '/api/items',
+    '/api/orders/:id',
+    '/api/orders/bulk',
+    '/inline/ping',
+    '/inline/pong',
+  ]);
+  assert.deepEqual(byRoute.get('/api/items')?.methods, ['GET', 'POST']);
+  assert.deepEqual(byRoute.get('/api/orders/bulk')?.methods, ['POST']);
+  assert.deepEqual(byRoute.get('/api/orders/:id')?.methods, ['GET']);
+  assert.deepEqual(byRoute.get('/inline/ping')?.methods, ['GET']);
+  assert.deepEqual(byRoute.get('/inline/pong')?.methods, ['POST']);
+});
