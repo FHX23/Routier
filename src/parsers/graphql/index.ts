@@ -14,6 +14,7 @@ import {
 } from 'graphql';
 import { DEFAULT_IGNORE } from '../next/index.js';
 import { SOURCE_IGNORE } from '../express/index.js';
+import { exampleFromSchema } from '../shared/examples.js';
 import { SourceLoader } from '../shared/source.js';
 import type { GraphQLOperation } from '../../types.js';
 
@@ -176,7 +177,10 @@ function fieldsToOperations(
       required: argument.type.kind === 'NonNullType',
     })) ?? [];
     const variables = Object.fromEntries(
-      (field.arguments ?? []).map((argument) => [argument.name.value, sampleValueForType(argument.type, globalDefinitions)]),
+      (field.arguments ?? []).map((argument) => [
+        argument.name.value,
+        sampleValueForType(argument.type, globalDefinitions, 0, argument.name.value),
+      ]),
     );
     const variableDefinitions = args.length > 0
       ? `(${args.map((arg) => `$${arg.name}: ${arg.type}`).join(', ')})`
@@ -237,15 +241,15 @@ function typeToString(type: TypeNode): string {
   return type.name.value;
 }
 
-function sampleValueForType(type: TypeNode, definitions: readonly DefinitionNode[], depth = 0): unknown {
-  if (type.kind === 'NonNullType') return sampleValueForType(type.type, definitions, depth);
-  if (type.kind === 'ListType') return [sampleValueForType(type.type, definitions, depth)];
+function sampleValueForType(type: TypeNode, definitions: readonly DefinitionNode[], depth = 0, fieldName?: string): unknown {
+  if (type.kind === 'NonNullType') return sampleValueForType(type.type, definitions, depth, fieldName);
+  if (type.kind === 'ListType') return [sampleValueForType(type.type, definitions, depth, fieldName)];
 
   const name = type.name.value;
   if (name === 'Int' || name === 'Float') return 0;
   if (name === 'Boolean') return true;
   if (name === 'ID') return 'id';
-  if (name === 'String') return 'string';
+  if (name === 'String') return exampleFromSchema({ type: 'string' }, fieldName);
   // Scalars personalizados habituales (graphql-scalars, Prisma, etc.)
   if (/^(DateTime|Timestamp|ISODateTime|Instant)$/i.test(name)) return '2024-01-01T00:00:00.000Z';
   if (/^(Date|LocalDate)$/i.test(name)) return '2024-01-01';
@@ -265,7 +269,9 @@ function sampleValueForType(type: TypeNode, definitions: readonly DefinitionNode
       .filter((def): def is InputObjectLike => (def.kind === 'InputObjectTypeDefinition' || def.kind === 'InputObjectTypeExtension') && def.name.value === name)
       .flatMap((def): readonly InputValueDefinitionNode[] => def.fields ?? []);
     if (inputFields.length > 0) {
-      return Object.fromEntries(inputFields.map((field) => [field.name.value, sampleValueForType(field.type, definitions, depth + 1)]));
+      return Object.fromEntries(
+        inputFields.map((field) => [field.name.value, sampleValueForType(field.type, definitions, depth + 1, field.name.value)]),
+      );
     }
   }
 

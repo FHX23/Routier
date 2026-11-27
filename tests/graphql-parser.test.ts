@@ -52,6 +52,6 @@ test('scanGraphQLSchema supports extend type, custom root types, enums and input
 
   const createUser = result.operations.find((op) => op.name === 'createUser');
   assert.deepEqual(createUser?.variables, {
-    input: { email: 'string', role: 'ADMIN', tags: ['string'], profile: { age: 0 } },
+    input: { email: 'user@example.com', role: 'ADMIN', tags: ['string'], profile: { age: 0 } },
   });
 });

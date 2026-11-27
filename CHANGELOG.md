@@ -19,7 +19,7 @@ This release was driven by testing Routier against nine real projects (three pri
 - Express: chained anonymous routers (`Router().use(a).use(b)`, `export default Router().use('/api', api)`), mounts declared in arrays walked with `forEach`, and optional auth (`auth.optional`).
 - NestJS: global prefix from configuration defaults and `exclude` lists, auth from `consumer.apply(AuthMiddleware).forRoutes(...)`, and `@Query()`/`@Body()` objects followed into injected services.
 - Query parameters read by services (`getArticles(req.query)` → `query.tag`).
-- GraphQL: GET endpoints, the endpoint's authentication on every operation, and realistic values for custom scalars (`DateTime`, `JSON`, `UUID`...).
+- GraphQL: GET endpoints, the endpoint's authentication on every operation, and realistic values for custom scalars (`DateTime`, `JSON`, `UUID`...) and `String` arguments/input fields (`email`, `password`, `url`...).
 - TypeScript utility types (`Partial`, `Omit`, `Pick`, `Required`), inline object types, `z.infer<typeof schema>`, Prisma 7 enums and literal-union casts.
 - **Allow-lists checked in code become enums**: `if (!PLANS.includes(plan))`, `!ALLOWED.has(body.kind)`, `!['a', 'b'].includes(x)`, `!(x in PRICES)` and `Object.keys(PRICES).includes(x)`, with the list declared locally or imported.
 - **Required query parameters**: query schemas from Joi, Zod, TypeBox, JSON Schema and NestJS `@Query()` DTOs keep their types and required fields. Required parameters are documented as `required` in OpenAPI and exported enabled, with a valid example value, in Postman and Insomnia.
