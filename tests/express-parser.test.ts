@@ -66,3 +66,37 @@ test('resolves chained .use() mounts, chained route methods and inline chained R
   assert.deepEqual(byRoute.get('/inline/ping')?.methods, ['GET']);
   assert.deepEqual(byRoute.get('/inline/pong')?.methods, ['POST']);
 });
+
+test('isolates pre-handler req.body reads, detects wrapped/curried Multer & req.file/files, and handles Joi destructuring/generics/spreads', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/express-batch2') });
+  const byRoute = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  // Middleware isolation: ownershipGuard's req.body.orgId must NOT suppress or pollute controller's title
+  const tasks = byRoute.get('/tasks')?.methodsMetadata?.POST;
+  assert.deepEqual(Object.keys(tasks?.bodySchema?.properties ?? {}), ['title']);
+  assert.equal(tasks?.bodySchema?.['x-validated'], undefined);
+
+  // Wrapped uploadSingle('avatar')
+  const avatars = byRoute.get('/avatars')?.methodsMetadata?.POST;
+  assert.equal(avatars?.bodyContentType, 'multipart/form-data');
+  assert.equal(avatars?.bodySchema?.properties?.avatar?.format, 'binary');
+
+  // Curried uploadController(fakeUpload)
+  const attachments = byRoute.get('/attachments')?.methodsMetadata?.POST;
+  assert.equal(attachments?.bodyContentType, 'multipart/form-data');
+
+  // Direct req.files access
+  const direct = byRoute.get('/direct-file')?.methodsMetadata?.POST;
+  assert.equal(direct?.bodyContentType, 'multipart/form-data');
+
+  // Joi: const { body } = req + Joi.object<Record<string, unknown>> + .valid(...ALLOWED_KINDS)
+  const joiBody = byRoute.get('/joi-destructured')?.methodsMetadata?.POST;
+  assert.deepEqual(joiBody?.bodySchema?.properties?.kind?.enum, ['alpha', 'beta']);
+  assert.equal(joiBody?.bodySchema?.properties?.count?.type, 'integer');
+
+  // Joi: const { status, page } = req.query; listQuerySchema.validate({ status, page })
+  const joiQuery = byRoute.get('/joi-query')?.methodsMetadata?.GET;
+  assert.deepEqual(joiQuery?.query?.sort(), ['page', 'status']);
+  assert.deepEqual(joiQuery?.querySchema?.properties?.status?.enum, ['alpha', 'beta']);
+  assert.deepEqual(joiQuery?.querySchema?.required, ['status']);
+});

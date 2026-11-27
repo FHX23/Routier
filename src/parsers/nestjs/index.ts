@@ -32,7 +32,7 @@ const HTTP_DECORATORS: Record<string, HttpMethod[]> = {
   All: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
 };
 
-const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH'];
+const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH', 'DELETE'];
 const AUTH_GUARD = /auth|jwt|guard|passport|session|bearer/i;
 const PUBLIC_DECORATORS = new Set(['Public', 'SkipAuth', 'AllowAnonymous', 'IsPublic', 'NoAuth']);
 

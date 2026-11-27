@@ -15,7 +15,7 @@ interface NextScanOptions {
 }
 
 const STANDARD_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
-const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH'];
+const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH', 'DELETE'];
 export const DEFAULT_IGNORE = ['**/node_modules/**', '**/.next/**', '**/dist/**', '**/build/**', '**/out/**', '**/routier-exports/**'];
 
 const TEST_FILE = /\.(test|spec)\.[jt]sx?$|\.d\.ts$/;

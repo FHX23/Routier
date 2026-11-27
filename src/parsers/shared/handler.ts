@@ -14,11 +14,11 @@ import { inferHeaders, inferQueryParams } from './request.js';
 import { inferNodeResponses } from './response.js';
 import type { SourceLoader } from './source.js';
 import type { AuthDetector } from './auth.js';
-import { firstParamName, inferNodeBody, inferTrackedQuery, type RequestBodyInference } from './flow.js';
+import { destructuredRequestAliases, firstParamName, inferNodeBody, inferTrackedQueryInfo, type RequestBodyInference } from './flow.js';
 import { applyBody, applyQuerySchema } from './metadata.js';
 import { interpretSchema, interpretValidatorObject, type ValidatorObject } from './schemas.js';
 
-const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH'];
+const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
 /** Nombres típicos de middlewares que exigen autenticación (`requireAuth`, `passport.authenticate`, `verifyJwt`...). */
 export const AUTH_MIDDLEWARE = /auth|jwt|protect|passport|guard|token|logged|bearer/i;
@@ -52,6 +52,31 @@ export async function resolveHandlerFunction(expression: string, ctx: HandlerCon
   const member = /^([\w$]+)\s*\.\s*([\w$]+)(?:\s*\.\s*bind\s*\([^)]*\))?$/.exec(text);
   const plain = /^([\w$]+)$/.exec(text);
   if (!member && !plain) {
+    // Si es una llamada envoltorio (`uploadSingle('avatar')`, `uploadController(upload)`), resolver el callee.
+    const call = /^([\w$]+(?:\s*\.\s*[\w$]+)?)\s*\(([\s\S]*)\)$/.exec(text);
+    if (call) {
+      const callArgs = splitTopLevel(call[2]);
+      const hasInlineFnArg = callArgs.some((arg) => /^(?:async\b|function\b|\(|[\w$]+\s*=>)/.test(arg.trim()));
+      if (!hasInlineFnArg) {
+        const factory = await resolveHandlerFunction(call[1], ctx, depth + 1);
+        if (factory) {
+          let boundBody = factory.body;
+          factory.params.forEach((param, idx) => {
+            const argVal = callArgs[idx]?.trim();
+            if (param.name && argVal && (/^['"`]/.test(argVal) || /^[\w$.]+$/.test(argVal))) {
+              boundBody = boundBody.replace(new RegExp(`\\b${param.name.replace(/\$/g, '\\$')}\\b`, 'g'), argVal);
+            }
+          });
+          // Curried wrapper: `return (req, res, next) => ...`
+          const returnedFn = /\breturn\s+((?:async\b|function\b|\(|[\w$]+\s*=>)[\s\S]*)$/.exec(boundBody.replace(/^\s*\{|\}\s*$/g, '').trim());
+          if (returnedFn) {
+            const inner = functionFromExpression(returnedFn[1]);
+            if (inner) return { ...inner, filePath: factory.filePath };
+          }
+          return { ...factory, body: boundBody };
+        }
+      }
+    }
     const wrapped = bodyFromFunctionExpression(text);
     return wrapped ? { params: [], body: wrapped, filePath: ctx.filePath } : null;
   }
@@ -124,14 +149,27 @@ async function validatorFromCall(expression: string, ctx: HandlerContext): Promi
   return null;
 }
 
-/** Campos de archivo declarados con multer: upload.single('avatar'), .array('photos'), .fields([...]). */
+/** Campos de archivo declarados con multer: upload.single('avatar'), .array('photos'), .fields([...]), .any(). */
 function multerFields(expression: string): Record<string, JsonSchema> | null {
-  const match = /\.\s*(single|array|fields|any)\s*\(([^)]*)\)/.exec(expression);
-  if (!match) return null;
   const binary: JsonSchema = { type: 'string', format: 'binary' };
-  const names = [...match[2].matchAll(/['"`]([\w.-]+)['"`]/g)].map((m) => m[1]);
-  if (match[1] === 'any' || names.length === 0) return { file: binary };
-  return Object.fromEntries(names.map((name) => [name, match[1] === 'array' ? { type: 'array', items: binary } : binary]));
+  const fields: Record<string, JsonSchema> = {};
+  for (const match of expression.matchAll(/\b(?!Promise|Array|Object)[\w$]+\s*\.\s*(single|array|fields|any)\s*\(([^)]*)\)/g)) {
+    const [, kind, args] = match;
+    if (kind === 'any') {
+      if (args.trim() !== '') continue;
+      fields.file ??= binary;
+      continue;
+    }
+    const names = [...args.matchAll(/['"`]([\w.-]+)['"`]/g)].map((m) => m[1]);
+    if (names.length === 0) {
+      fields.file ??= binary;
+    } else {
+      for (const name of names) {
+        fields[name] = kind === 'array' ? { type: 'array', items: binary } : binary;
+      }
+    }
+  }
+  return Object.keys(fields).length > 0 ? fields : null;
 }
 
 export interface InferHandlerOptions extends HandlerContext {
@@ -186,16 +224,34 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
     const handlerBody = resolvedFn.body;
     const handlerCtx = { filePath: resolvedFn.filePath, loader: options.loader };
     const requestNames = [...new Set([resolvedFn.params[0]?.name ?? firstParamName(handler.trim()) ?? 'req', 'req', 'request'])];
+    if (isBodyMethod) {
+      files ??= multerFields(handlerBody);
+    }
     // @fastify/multipart: request.file() / files() / parts(); multer: req.file / req.files
-    if (isBodyMethod && /\b(?:req|request)\s*\.\s*(?:file|files|parts|saveRequestFiles)\s*\(/.test(handlerBody)) {
-      files ??= { file: { type: 'string', format: 'binary' } };
+    if (isBodyMethod) {
+      const hasMultipartCall = /\b(?:req|request)\s*\.\s*(?:file|files|parts|saveRequestFiles)\s*\(/.test(handlerBody);
+      const hasMulterFiles = /\b(?:req|request)\s*\.\s*files\b(?!\s*\()/.test(handlerBody);
+      const hasMulterFile = /\b(?:req|request)\s*\.\s*file\b(?!\s*\()/.test(handlerBody);
+      if (hasMultipartCall || hasMulterFile) {
+        files ??= { file: { type: 'string', format: 'binary' } };
+      } else if (hasMulterFiles) {
+        files ??= { files: { type: 'array', items: { type: 'string', format: 'binary' } } };
+      }
     }
 
     for (const header of inferHeaders(handlerBody, { expressGetter: true })) {
       if (!headers.includes(header)) headers.push(header);
     }
     inferQueryParams(handlerBody).forEach(addQuery);
-    (await inferTrackedQuery(handlerBody, requestNames.map((name) => ({ expr: `${name}.query`, path: [] })), handlerCtx)).forEach(addQuery);
+    const queryRoots = [
+      ...requestNames.map((name) => ({ expr: `${name}.query`, path: [] as string[] })),
+      ...destructuredRequestAliases(handlerBody, requestNames, 'query').map((alias) => ({ expr: alias, path: [] as string[] })),
+    ];
+    const trackedQuery = await inferTrackedQueryInfo(handlerBody, queryRoots, handlerCtx);
+    trackedQuery.fields.forEach(addQuery);
+    if (!querySchema && trackedQuery.schema && (trackedQuery.source === 'schema' || trackedQuery.schema.required?.length)) {
+      querySchema = trackedQuery.schema;
+    }
 
     if (!isMiddleware && options.authDetector && (!auth || auth.type === 'bearer' && auth.optional)) {
       const session = await options.authDetector.sessionRequirement(handlerBody, resolvedFn.filePath);
@@ -203,7 +259,15 @@ export async function inferHandlerMetadata(options: InferHandlerOptions): Promis
     }
     if (isBodyMethod && !validated && (!usage || usage.source === 'usage')) {
       const inferred = await inferNodeBody(handlerBody, requestNames, handlerCtx);
-      if (inferred && (!usage || inferred.source !== 'usage')) usage = inferred;
+      if (inferred) {
+        if (isMiddleware) {
+          // Un middleware previo solo fija el body si valida explícitamente con un schema;
+          // lecturas parciales (`req.body.orgId`) no deben contaminar ni bloquear al controlador.
+          if (inferred.source === 'schema' && inferred.schema) validated = inferred.schema;
+        } else if (!usage || inferred.source !== 'usage') {
+          usage = inferred;
+        }
+      }
     }
     if (!isMiddleware) {
       const inferredResponses = await inferNodeResponses(handlerBody, resolvedFn.params, resolvedFn.returnType, resolvedFn.filePath, options.loader);

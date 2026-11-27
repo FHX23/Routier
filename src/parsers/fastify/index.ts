@@ -360,7 +360,7 @@ export async function scanFastifyRoutes(options: AdapterOptions): Promise<Adapte
               : scoped && !scoped.exempt.some((prefix) => routePath.startsWith(prefix)) ? scoped.auth : directoryAuth(info.file, routePath),
             authDetector,
           });
-          const meta = mergeMetadata(inferred, ['POST', 'PUT', 'PATCH'].includes(method) ? schemaMeta : { ...schemaMeta, body: undefined, bodySchema: undefined, bodyContentType: undefined });
+          const meta = mergeMetadata(inferred, ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? schemaMeta : { ...schemaMeta, body: undefined, bodySchema: undefined, bodyContentType: undefined });
           if (meta) endpoint.methodsMetadata = { ...endpoint.methodsMetadata, [method]: meta };
         }
       }

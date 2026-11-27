@@ -150,7 +150,7 @@ function buildRestOperation(endpoint: Endpoint, method: HttpMethod, openapiPath:
   // `security: []` declara explícitamente que el endpoint es público.
   operation.security = security.requirement(auth);
 
-  if (meta && (meta.body || meta.bodySchema || meta.bodyContentType) && ['POST', 'PUT', 'PATCH'].includes(method)) {
+  if (meta && (meta.body || meta.bodySchema || meta.bodyContentType) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     operation.requestBody = buildRequestBody(meta);
   }
 

@@ -41,3 +41,26 @@ test('scanNextRoutes discovers route.tsx, ignores Astro APIRoute files and scope
   assert.deepEqual(scoped?.methodsMetadata?.DELETE?.query, ['force']);
   assert.deepEqual(scoped?.methodsMetadata?.POST?.headers, ['Authorization']);
 });
+
+test('scanNextRoutes handles formData primitive casts and Zod v4 nullish, 2-arg enum/union, nested generics and imported constants', async () => {
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/next-batch2') });
+  const byPath = new Map(routes.map((route) => [route.path, route]));
+
+  const upload = byPath.get('/api/upload')?.methodsMetadata?.POST;
+  assert.equal(upload?.bodyContentType, 'multipart/form-data');
+  assert.equal(upload?.bodySchema?.properties?.avatar?.format, 'binary');
+  assert.equal(upload?.bodySchema?.properties?.imageUrl?.format, undefined);
+  assert.equal(upload?.bodySchema?.properties?.imageUrl?.type, 'string');
+  assert.equal(upload?.bodySchema?.properties?.uploadSize?.format, undefined);
+  assert.equal(upload?.bodySchema?.properties?.photoTitle?.format, undefined);
+
+  const zodV4 = byPath.get('/api/zod-v4')?.methodsMetadata?.POST;
+  const props = zodV4?.bodySchema?.properties;
+  assert.equal(props?.title?.minLength, 3);
+  assert.equal(props?.title?.maxLength, 40);
+  assert.equal(props?.nickname?.nullable, true);
+  assert.equal(zodV4?.bodySchema?.required?.includes('nickname'), false);
+  assert.deepEqual(props?.state?.enum, ['open', 'closed']);
+  assert.equal(props?.code?.anyOf?.length, 2);
+  assert.ok(props?.meta);
+});

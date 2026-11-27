@@ -51,6 +51,31 @@ interface Context {
   depth: number;
 }
 
+/** Encuentra el `>` que cierra el `<` en `openIndex`, balanceando genéricos anidados y pares `{...}`/`(...)`. */
+export function findMatchingAngle(code: string, openIndex: number): number {
+  if (code[openIndex] !== '<') return -1;
+  let angle = 0;
+  for (let i = openIndex; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      i = findStringEnd(code, i);
+      continue;
+    }
+    if (ch === '(' || ch === '{' || ch === '[') {
+      const end = findMatching(code, i);
+      if (end === -1) return -1;
+      i = end;
+      continue;
+    }
+    if (ch === '<') angle++;
+    else if (ch === '>' && code[i - 1] !== '=') {
+      angle--;
+      if (angle === 0) return i;
+    }
+  }
+  return -1;
+}
+
 export function parseChain(expression: string): Segment[] | null {
   const code = expression.trim();
   const segments: Segment[] = [];
@@ -63,9 +88,9 @@ export function parseChain(expression: string): Segment[] | null {
     i += ident[0].length;
     let j = skipWhitespace(code, i);
 
-    // Genéricos: z.custom<Foo>()
+    // Genéricos (incluidos anidados como `Joi.object<Record<string, unknown>>(...)`).
     if (code[j] === '<') {
-      const close = code.indexOf('>', j);
+      const close = findMatchingAngle(code, j);
       if (close !== -1 && code[skipWhitespace(code, close + 1)] === '(') j = skipWhitespace(code, close + 1);
     }
 
@@ -121,7 +146,8 @@ async function interpretBase(segment: Segment, ctx: Context): Promise<Interprete
       return plain(value === undefined ? {} : literalSchema(value));
     }
     case 'enum': {
-      const value = parseLiteralValue(args);
+      const first = splitTopLevel(args)[0] ?? '';
+      const value = parseLiteralValue(first);
       if (Array.isArray(value)) return plain({ type: 'string', enum: value });
       if (value && typeof value === 'object') return plain({ type: 'string', enum: Object.values(value) });
       return plain({ type: 'string' });
@@ -154,16 +180,19 @@ async function interpretBase(segment: Segment, ctx: Context): Promise<Interprete
     case 'union':
     case 'discriminatedUnion': {
       const parts = splitTopLevel(args);
-      const list = parts[parts.length - 1]?.trim() ?? '';
+      const list = parts.find((part) => part.trim().startsWith('['))?.trim() ?? '';
       if (!list.startsWith('[')) return plain({});
       const options = await Promise.all(splitTopLevel(list.slice(1, -1)).map((item) => interpretExpression(item, ctx)));
       const schemas = options.filter((o): o is Interpreted => o !== null).map((o) => o.schema);
       return plain(schemas.length > 0 ? { anyOf: schemas } : {});
     }
-    case 'optional':
-    case 'nullish': {
+    case 'optional': {
       const inner = await interpretExpression(args, ctx);
       return inner ? markOptional(inner) : null;
+    }
+    case 'nullish': {
+      const inner = await interpretExpression(args, ctx);
+      return inner ? { schema: { ...inner.schema, nullable: true }, optional: true } : null;
     }
     case 'nullable': {
       const inner = await interpretExpression(args, ctx);
@@ -189,8 +218,9 @@ async function applyModifier(current: Interpreted, segment: Segment, ctx: Contex
 
   switch (segment.name) {
     case 'optional':
-    case 'nullish':
       return markOptional(current);
+    case 'nullish':
+      return { ...current, schema: { ...schema, nullable: true }, optional: true };
     case 'nullable':
       return { ...current, schema: { ...schema, nullable: true } };
     case 'default':
@@ -215,7 +245,7 @@ async function applyModifier(current: Interpreted, segment: Segment, ctx: Contex
     case 'positive':
     case 'nonnegative':
     case 'regex':
-      return { ...current, schema: applyConstraint(schema, segment.name, args) };
+      return { ...current, schema: await applyConstraint(schema, segment.name, args, ctx) };
     case 'pipe': {
       // `z.string().transform(...).pipe(z.string().datetime())`: el formato final describe mejor el valor.
       const piped = await interpretExpression(args, ctx);
@@ -261,11 +291,39 @@ async function applyModifier(current: Interpreted, segment: Segment, ctx: Contex
   }
 }
 
+/** Resuelve un literal numérico (con `_`) o una constante local/importada usada en `.min(CONST)`/`.max(CONST)`. */
+export async function resolveNumericConstant(
+  expr: string,
+  filePath: string,
+  loader: SourceLoader,
+  depth = 0,
+): Promise<number | null> {
+  const trimmed = expr.trim();
+  if (!trimmed || depth > MAX_DEPTH) return null;
+  if (/^-?\d[\d_]*(?:\.[\d_]+)?$/.test(trimmed)) {
+    const value = Number(trimmed.replace(/_/g, ''));
+    return Number.isFinite(value) ? value : null;
+  }
+  if (!/^[\w$]+$/.test(trimmed)) return null;
+  const code = await loader.load(filePath);
+  if (!code) return null;
+  const escaped = trimmed.replace(/\$/g, '\\$');
+  const decl = new RegExp(`(?:^|[^\\w$.])(?:export\\s+)?(?:const|let|var)\\s+${escaped}\\s*(?::[^=]+)?=(?!=)\\s*([^;\\n]+)`, 'm').exec(code);
+  if (decl) {
+    const rhs = decl[1].trim().replace(/\s+as\s+const$/, '');
+    if (rhs !== trimmed) return resolveNumericConstant(rhs, filePath, loader, depth + 1);
+  }
+  const binding = parseImports(code).get(trimmed);
+  if (binding && binding.imported !== '*' && binding.imported !== 'default') {
+    const target = loader.resolve(filePath, binding.specifier);
+    if (target) return resolveNumericConstant(binding.imported, target, loader, depth + 1);
+  }
+  return null;
+}
+
 /** Traduce min/max/length/regex/positive de Zod a las restricciones de JSON Schema según el tipo. */
-function applyConstraint(schema: JsonSchema, name: string, args: string): JsonSchema {
+async function applyConstraint(schema: JsonSchema, name: string, args: string, ctx: Context): Promise<JsonSchema> {
   const first = splitTopLevel(args)[0]?.trim() ?? '';
-  const value = Number(first);
-  const numeric = Number.isFinite(value) && first !== '';
   const next = { ...schema };
 
   if (name === 'regex') {
@@ -273,6 +331,9 @@ function applyConstraint(schema: JsonSchema, name: string, args: string): JsonSc
     if (literal) next.pattern = literal[1];
     return next;
   }
+  const resolved = await resolveNumericConstant(first, ctx.filePath, ctx.loader);
+  const value = resolved ?? NaN;
+  const numeric = resolved !== null;
   if (schema.type === 'string') {
     if (name === 'nonempty') next.minLength = Math.max(next.minLength ?? 0, 1);
     if (!numeric) return next;
@@ -426,6 +487,13 @@ export function readExpression(code: string, start: number): string {
       if (end === -1) return code.slice(start);
       i = end;
       continue;
+    }
+    if (char === '<' && /[\w$]\s*$/.test(code.slice(start, i))) {
+      const end = findMatchingAngle(code, i);
+      if (end !== -1 && code[skipWhitespace(code, end + 1)] === '(') {
+        i = end;
+        continue;
+      }
     }
     if (char === ')' || char === '}' || char === ']' || char === ';' || char === ',') return code.slice(start, i);
     if (char === '\n') {

@@ -1,7 +1,7 @@
 import type { JsonSchema, ResponseMetadata } from '../../types.js';
 import { findMatching, objectLiteralProps, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
-import { interpretExpression, parseChain, readExpression, type Segment } from './zod.js';
+import { interpretExpression, parseChain, readExpression, resolveNumericConstant, type Segment } from './zod.js';
 
 /**
  * Resolución de expresiones de validación a través de archivos y su interpretación con
@@ -88,12 +88,166 @@ export async function resolveExpression(text: string, filePath: string, loader: 
 
   const exported = resolveExportedLocal(targetCode, key) ?? key;
   const declared = declarationOf(targetCode, exported) ?? commonJsExport(targetCode, key);
-  if (!declared) return null;
+  if (!declared) {
+    // Seguir re-exports (`export { a as b } from './x'`, `export * from './x'`).
+    for (const match of targetCode.matchAll(/export\s+(\{[^}]*\}|\*)\s+from\s+(['"])([^'"]+)\2/g)) {
+      const reTarget = loader.resolve(target, match[3]);
+      if (!reTarget) continue;
+      if (match[1] === '*') {
+        const found = await resolveExpression(key, reTarget, loader, depth + 1);
+        if (found) {
+          if (!member || binding.imported === 'default' || binding.imported === '*') return found;
+          const value = objectLiteralProps(found.text).get(member[2]);
+          return value ? resolveExpression(value, found.filePath, loader, depth + 1) : null;
+        }
+        continue;
+      }
+      for (const part of match[1].slice(1, -1).split(',')) {
+        const [imported, local] = part.trim().split(/\s+as\s+/).map((s) => s.trim());
+        if ((local ?? imported) === key) {
+          const found = await resolveExpression(imported, reTarget, loader, depth + 1);
+          if (!found || !member || binding.imported === 'default' || binding.imported === '*') return found;
+          const value = objectLiteralProps(found.text).get(member[2]);
+          return value ? resolveExpression(value, found.filePath, loader, depth + 1) : null;
+        }
+      }
+    }
+    return null;
+  }
   const resolved = await resolveExpression(declared, target, loader, depth + 1);
   if (!resolved || !member || binding.imported === 'default' || binding.imported === '*') return resolved;
   // import { validations } from ...; validations.register
   const value = objectLiteralProps(resolved.text).get(member[2]);
   return value ? resolveExpression(value, resolved.filePath, loader, depth + 1) : null;
+}
+
+/** Resuelve una expresión (`[Enum.A, 'b']`, `CONST_ARRAY`, `Object.values(Enum)`) a valores literales. */
+export async function resolveLiteralList(
+  expr: string,
+  filePath: string,
+  loader: SourceLoader,
+  depth = 0,
+): Promise<unknown[] | null> {
+  if (depth > MAX_DEPTH) return null;
+  const trimmed = expr.trim();
+  if (!trimmed) return null;
+
+  const direct = parseLiteralValue(trimmed);
+  if (Array.isArray(direct)) return direct;
+
+  const objValues = /^Object\s*\.\s*values\s*\(\s*([\w$]+)\s*\)$/.exec(trimmed);
+  if (objValues) {
+    const targetName = objValues[1];
+    const resolved = await resolveExpression(targetName, filePath, loader, depth + 1);
+    if (resolved) {
+      const obj = parseLiteralValue(resolved.text);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return Object.values(obj);
+    }
+    // También intentar `enum TargetName { ... }` en el archivo o su import.
+    const code = await loader.load(filePath);
+    const enumBody = code ? extractEnumValues(code, targetName, filePath, loader) : null;
+    if (enumBody) return enumBody;
+    return null;
+  }
+
+  if (trimmed.startsWith('[') && findMatching(trimmed, 0) === trimmed.length - 1) {
+    const items: unknown[] = [];
+    for (const part of splitTopLevel(trimmed.slice(1, -1))) {
+      const clean = part.trim();
+      if (clean.startsWith('...')) {
+        const spread = await resolveLiteralList(clean.slice(3), filePath, loader, depth + 1);
+        if (spread) items.push(...spread);
+        continue;
+      }
+      const lit = parseLiteralValue(clean);
+      if (lit !== undefined) {
+        items.push(lit);
+        continue;
+      }
+      const member = await resolveMemberOrConst(clean, filePath, loader, depth + 1);
+      if (member !== undefined) items.push(member);
+    }
+    return items.length > 0 ? items : null;
+  }
+
+  if (/^[\w$.]+$/.test(trimmed)) {
+    const resolved = await resolveExpression(trimmed, filePath, loader, depth + 1);
+    if (resolved && resolved.text.trim() !== trimmed) {
+      return resolveLiteralList(resolved.text, resolved.filePath, loader, depth + 1);
+    }
+  }
+  return null;
+}
+
+async function resolveMemberOrConst(
+  expr: string,
+  filePath: string,
+  loader: SourceLoader,
+  depth: number,
+): Promise<unknown> {
+  const lit = parseLiteralValue(expr);
+  if (lit !== undefined) return lit;
+  const resolved = await resolveExpression(expr, filePath, loader, depth + 1);
+  if (resolved) {
+    const val = parseLiteralValue(resolved.text);
+    if (val !== undefined) return val;
+  }
+  const member = /^([\w$]+)\s*\.\s*([\w$]+)$/.exec(expr.trim());
+  if (member) {
+    const code = await loader.load(filePath);
+    if (code) {
+      const members = await extractEnumMemberMap(code, member[1], filePath, loader);
+      if (members && member[2] in members) return members[member[2]];
+    }
+  }
+  return undefined;
+}
+
+async function extractEnumMemberMap(
+  code: string,
+  enumName: string,
+  filePath: string,
+  loader: SourceLoader,
+): Promise<Record<string, string | number> | null> {
+  const match = new RegExp(`(?:export\\s+)?(?:const\\s+)?enum\\s+${enumName.replace(/\$/g, '\\$')}\\s*\\{`).exec(code);
+  if (match) {
+    const open = match.index + match[0].length - 1;
+    const close = findMatching(code, open);
+    if (close === -1) return null;
+    const map: Record<string, string | number> = {};
+    let auto = 0;
+    for (const part of splitTopLevel(code.slice(open + 1, close))) {
+      const [keyRaw, valRaw] = part.split('=').map((s) => s.trim());
+      if (!keyRaw) continue;
+      if (valRaw !== undefined) {
+        const val = parseLiteralValue(valRaw);
+        if (typeof val === 'string' || typeof val === 'number') {
+          map[keyRaw] = val;
+          if (typeof val === 'number') auto = val + 1;
+        }
+      } else {
+        map[keyRaw] = auto++;
+      }
+    }
+    return map;
+  }
+  const binding = parseImports(code).get(enumName);
+  if (!binding) return null;
+  const target = loader.resolve(filePath, binding.specifier);
+  const targetCode = target ? await loader.load(target) : null;
+  if (!target || !targetCode) return null;
+  const key = binding.imported === 'default' || binding.imported === '*' ? enumName : binding.imported;
+  return extractEnumMemberMap(targetCode, key, target, loader);
+}
+
+async function extractEnumValues(
+  code: string,
+  enumName: string,
+  filePath: string,
+  loader: SourceLoader,
+): Promise<(string | number)[] | null> {
+  const map = await extractEnumMemberMap(code, enumName, filePath, loader);
+  return map ? Object.values(map) : null;
 }
 
 interface Interpreted {
@@ -197,8 +351,24 @@ export async function interpretJoi(text: string, filePath: string, loader: Sourc
       case 'required': required = true; break;
       case 'optional': required = false; break;
       case 'valid': case 'allow': {
-        const values = splitTopLevel(args).map(parseLiteralValue).filter((value) => value !== undefined && value !== null && value !== '');
-        if (segment.name === 'valid' && values.length > 0) schema = { ...schema, enum: values };
+        const values: unknown[] = [];
+        for (const item of splitTopLevel(args)) {
+          const trimmedItem = item.trim();
+          if (trimmedItem.startsWith('...')) {
+            const spread = await resolveLiteralList(trimmedItem.slice(3), file, loader, depth + 1);
+            if (spread) values.push(...spread);
+            continue;
+          }
+          const lit = parseLiteralValue(trimmedItem);
+          if (lit !== undefined) {
+            values.push(lit);
+            continue;
+          }
+          const member = await resolveMemberOrConst(trimmedItem, file, loader, depth + 1);
+          if (member !== undefined) values.push(member);
+        }
+        const filtered = values.filter((value) => value !== undefined && value !== null && value !== '');
+        if (segment.name === 'valid' && filtered.length > 0) schema = { ...schema, enum: filtered };
         break;
       }
       case 'default': {
@@ -206,15 +376,19 @@ export async function interpretJoi(text: string, filePath: string, loader: Sourc
         if (value !== undefined) schema = { ...schema, default: value };
         break;
       }
-      case 'min': case 'max': case 'length':
-        if (Number.isFinite(number) && first !== '') {
+      case 'min': case 'max': case 'length': {
+        const resolvedNum = Number.isFinite(number) && first !== ''
+          ? number
+          : await resolveNumericConstant(first, file, loader);
+        if (resolvedNum !== null && Number.isFinite(resolvedNum)) {
           const isString = schema.type === 'string';
           const isArray = schema.type === 'array';
-          if (segment.name !== 'max') schema = { ...schema, ...(isString ? { minLength: number } : isArray ? { minItems: number } : { minimum: number }) };
+          if (segment.name !== 'max') schema = { ...schema, ...(isString ? { minLength: resolvedNum } : isArray ? { minItems: resolvedNum } : { minimum: resolvedNum }) };
           // El máximo de un array no limita los ejemplos (se genera un solo elemento).
-          if (segment.name !== 'min' && !isArray) schema = { ...schema, ...(isString ? { maxLength: number } : { maximum: number }) };
+          if (segment.name !== 'min' && !isArray) schema = { ...schema, ...(isString ? { maxLength: resolvedNum } : { maximum: resolvedNum }) };
         }
         break;
+      }
       case 'pattern': case 'regex': {
         const literal = /^\/((?:\\.|[^/\\])+)\/[a-z]*$/.exec(first);
         if (literal) schema = { ...schema, pattern: literal[1] };

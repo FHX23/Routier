@@ -256,6 +256,7 @@ function callsWithArgument(code: string, expr: string): { callee: string; index:
 
 async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowContext, depth: number, seen: Set<string>) {
   const queue = [...roots];
+  const destructuredKeys = new Map<string, string>();
   while (queue.length > 0) {
     const root = queue.shift()!;
     // Dos funciones del mismo archivo pueden llamar igual a su parámetro: la clave incluye el fragmento.
@@ -309,7 +310,10 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
           if (value !== undefined) child.defaultValue = value;
         }
         const alias = binding.includes(':') ? binding.split(':')[1].trim() : field;
-        if (/^[\w$]+$/.test(alias)) queue.push({ expr: alias, path: [...root.path, field] });
+        if (/^[\w$]+$/.test(alias)) {
+          if (root.path.length === 0) destructuredKeys.set(alias, field);
+          queue.push({ expr: alias, path: [...root.path, field] });
+        }
       }
       const type = (match[2] ?? readAsType(code, match.index! + match[0].length))?.trim();
       if (type) {
@@ -345,9 +349,32 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
       }
     }
 
-    // Validación por método: schema.parse(expr), schema.validate(expr), schema.safeParse({ ...expr, id })
-    for (const match of code.matchAll(new RegExp(`([\\w$]+)\\s*\\.\\s*(?:${PARSE_METHODS})\\s*\\(\\s*(?:\\{\\s*\\.\\.\\.\\s*)?${expr}\\s*[,)}]`, 'g'))) {
+    // Validación por método: schema.parse(expr), schema.validate(expr), schema.safeParse({ ...expr, id }), schema.validate({ a, b })
+    for (const match of code.matchAll(new RegExp(`([\\w$]+)\\s*\\.\\s*(?:${PARSE_METHODS})\\s*\\(`, 'g'))) {
       if (['JSON', 'Number', 'Date'].includes(match[1])) continue;
+      const open = match.index! + match[0].length - 1;
+      const close = findMatching(code, open);
+      if (close === -1) continue;
+      const firstArg = splitTopLevel(code.slice(open + 1, close))[0]?.trim() ?? '';
+      let matched = new RegExp(`^(?:\\{\\s*\\.\\.\\.\\s*)?${expr}(?:\\s*[,}])?$`).test(firstArg);
+      if (!matched && root.path.length === 0 && destructuredKeys.size > 0 && firstArg.startsWith('{')) {
+        const props = objectLiteralProps(firstArg);
+        if (props.size > 0) {
+          let hits = 0;
+          let valid = true;
+          for (const [k, v] of props) {
+            const val = v.trim();
+            if (destructuredKeys.get(val) === k || new RegExp(`^${expr}\\s*\\??\\.\\s*${escape(k)}$`).test(val)) {
+              hits++;
+            } else if (parseLiteralValue(val) === undefined) {
+              valid = false;
+              break;
+            }
+          }
+          if (valid && hits > 0) matched = true;
+        }
+      }
+      if (!matched) continue;
       const schema = (await resolveSchemaByName(match[1], ctx.filePath, ctx.loader))
         ?? (await interpretSchema(match[1], ctx.filePath, ctx.loader));
       if (schema) setSchema(here, schema, 'schema');
@@ -439,7 +466,15 @@ async function trackFormData(code: string, variable: string, ctx: FlowContext, d
   const fields: Record<string, JsonSchema> = {};
   const expr = escape(variable);
   for (const match of code.matchAll(new RegExp(`${expr}\\s*\\.\\s*(get|getAll|has)\\s*\\(\\s*['"\`]([\\w$.-]+)['"\`]\\s*\\)(\\s*as\\s+([\\w$]+))?`, 'g'))) {
-    const isFile = match[4] === 'File' || match[4] === 'Blob' || FILE_FIELD.test(match[2]);
+    const explicitCast = match[4];
+    const before = code.slice(Math.max(0, match.index! - 30), match.index!);
+    const after = code.slice(match.index! + match[0].length, match.index! + match[0].length + 30);
+    // Casts a primitivos (`as string`, `Number(formData.get(...))`, `.trim()`) descartan que sea un archivo binario.
+    const coercedPrimitive =
+      /^(?:string|number|boolean)$/i.test(explicitCast ?? '') ||
+      /\b(?:Number|parseInt|parseFloat|String|Boolean)\s*\(\s*$/.test(before) ||
+      /^\s*\??\.\s*(?:toString|trim|toLowerCase|toUpperCase|split|replace)\s*\(/.test(after);
+    const isFile = !coercedPrimitive && (explicitCast === 'File' || explicitCast === 'Blob' || FILE_FIELD.test(match[2]));
     const item: JsonSchema = isFile ? { type: 'string', format: 'binary' } : { type: 'string' };
     // `(form.get('folder') as string) || 'products'`: el valor por defecto es un buen ejemplo.
     const fallback = /^\s*\)?\s*(?:\|\||\?\?)\s*(['"`])([^'"`]*)\1/.exec(code.slice(match.index! + match[0].length));
@@ -499,21 +534,49 @@ export async function inferFetchBody(handlerBody: string, ctx: FlowContext): Pro
   return { contentType: 'application/json', schema: tracked?.schema, source: tracked?.source };
 }
 
+/** Extrae alias destructurados de `req` (`const { body } = req`, `const { query: q } = req`). */
+export function destructuredRequestAliases(code: string, requestNames: string[], prop: 'body' | 'query'): string[] {
+  const aliases: string[] = [];
+  for (const name of requestNames) {
+    const re = new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*(?::[^=]+)?=\\s*${escape(name)}(?=[;\\s,)}]|$)`, 'g');
+    for (const match of code.matchAll(re)) {
+      for (const part of splitTopLevel(match[1])) {
+        const [lhs] = part.split('=').map((s) => s.trim());
+        const [key, alias] = lhs.split(':').map((s) => s.trim());
+        if (key === prop) {
+          const target = alias || key;
+          if (/^[\w$]+$/.test(target) && !aliases.includes(target)) aliases.push(target);
+        }
+      }
+    }
+  }
+  return aliases;
+}
+
 /**
  * Infere el body de un handler estilo Node (`req.body` en Express, Fastify y Pages Router).
  * `requestNames` son los nombres posibles del objeto request en el handler.
  */
 export async function inferNodeBody(handlerBody: string, requestNames: string[], ctx: FlowContext): Promise<RequestBodyInference | null> {
-  const roots = requestNames.map((name) => ({ expr: `${name}.body`, path: [] as string[] }));
+  const roots: Root[] = requestNames.map((name) => ({ expr: `${name}.body`, path: [] as string[] }));
+  for (const alias of destructuredRequestAliases(handlerBody, requestNames, 'body')) {
+    roots.push({ expr: alias, path: [] });
+  }
   const tracked = await trackValue(handlerBody, roots, ctx);
   if (!tracked) return null;
   return { contentType: 'application/json', schema: tracked.schema, source: tracked.source };
 }
 
+/** Campos y schema de query leídos a través de un valor rastreado (`req.query`, `@Query() q`). */
+export async function inferTrackedQueryInfo(handlerBody: string, roots: Root[], ctx: FlowContext): Promise<{ fields: string[]; schema?: JsonSchema; source?: TrackedValue['source'] }> {
+  const tracked = await trackValue(handlerBody, roots, ctx);
+  if (!tracked) return { fields: [] };
+  return { fields: Object.keys(tracked.schema.properties ?? {}), schema: tracked.schema, source: tracked.source };
+}
+
 /** Campos de query leídos a través de un valor rastreado (`req.query` pasado a un servicio, `@Query() q`). */
 export async function inferTrackedQuery(handlerBody: string, roots: Root[], ctx: FlowContext): Promise<string[]> {
-  const tracked = await trackValue(handlerBody, roots, ctx);
-  return Object.keys(tracked?.schema.properties ?? {});
+  return (await inferTrackedQueryInfo(handlerBody, roots, ctx)).fields;
 }
 
 /** Primer parámetro de una función flecha o declaración en línea (`async (req, res) =>`). */
