@@ -1,13 +1,13 @@
 import fg from 'fast-glob';
 import path from 'node:path';
 import type { Endpoint, HttpMethod, MethodMetadata } from '../../types.js';
-import { findFunction, findFunctionBody, findMatching } from '../shared/code.js';
+import { findFunction, findFunctionBody, findMatching, resolveExportedLocal } from '../shared/code.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
 import { inferFetchResponses, inferNodeResponses } from '../shared/response.js';
 import { SourceLoader } from '../shared/source.js';
 import { AuthDetector } from '../shared/auth.js';
-import { inferFetchBody, inferNodeBody } from '../shared/flow.js';
-import { applyBody } from '../shared/metadata.js';
+import { destructuredRequestAliases, inferFetchBody, inferNodeBody, inferTrackedQueryInfo, type Root } from '../shared/flow.js';
+import { applyBody, applyQuerySchema } from '../shared/metadata.js';
 import { scanPayloadRoutes } from './payload.js';
 
 interface NextScanOptions {
@@ -87,14 +87,31 @@ export function localNameForMethod(code: string, method: HttpMethod): string {
 
 export function detectPagesRouterMethods(code: string): HttpMethod[] {
   const methods: HttpMethod[] = [];
+  const hasDestructuredMethod = /(?:\{\s*[^}]*\bmethod\b[^}]*\}\s*=\s*[\w$.]*|\bmethod\s*=\s*[\w$.]*\.method)/.test(code);
   for (const method of STANDARD_METHODS) {
     const patterns = [
       new RegExp(`\\.method\\s*={2,3}\\s*['"\`]${method}['"\`]`),
       new RegExp(`['"\`]${method}['"\`]\\s*={2,3}\\s*[\\w$.]*\\.method\\b`),
       new RegExp(`case\\s+['"\`]${method}['"\`]\\s*:`),
+      ...(hasDestructuredMethod
+        ? [
+            new RegExp(`\\bmethod\\s*={2,3}\\s*['"\`]${method}['"\`]`),
+            new RegExp(`['"\`]${method}['"\`]\\s*={2,3}\\s*method\\b`),
+          ]
+        : []),
     ];
     if (patterns.some((pattern) => pattern.test(code))) {
       methods.push(method);
+    }
+  }
+  if (methods.length === 0) {
+    // Guardas negativas para método único (`if (req.method !== 'GET') return res.status(405)...`).
+    const guardRe = /(?:\.method|\bmethod)\s*!==?\s*['"`]([A-Z]+)['"`]|['"`]([A-Z]+)['"`]\s*!==?\s*(?:[\w$.]*\.method|\bmethod)\b/g;
+    for (const match of code.matchAll(guardRe)) {
+      const candidate = (match[1] ?? match[2]) as HttpMethod;
+      if (candidate && STANDARD_METHODS.includes(candidate) && !methods.includes(candidate)) {
+        methods.push(candidate);
+      }
     }
   }
   return methods.length > 0 ? methods : ['GET', 'POST'];
@@ -141,16 +158,22 @@ function skipStatementOrBlock(code: string, start: number): { body: string; end:
   return { body: code.slice(i), end: code.length };
 }
 
-function methodFromCondition(cond: string): HttpMethod | null {
+function methodFromCondition(cond: string, allowBareMethod = false): HttpMethod | null {
   const m1 = /^\s*[\w$.]*\.method\s*={2,3}\s*['"`]([A-Z]+)['"`]\s*$/.exec(cond);
   if (m1 && STANDARD_METHODS.includes(m1[1] as HttpMethod)) return m1[1] as HttpMethod;
   const m2 = /^\s*['"`]([A-Z]+)['"`]\s*={2,3}\s*[\w$.]*\.method\s*$/.exec(cond);
   if (m2 && STANDARD_METHODS.includes(m2[1] as HttpMethod)) return m2[1] as HttpMethod;
+  if (allowBareMethod) {
+    const b1 = /^\s*method\s*={2,3}\s*['"`]([A-Z]+)['"`]\s*$/.exec(cond);
+    if (b1 && STANDARD_METHODS.includes(b1[1] as HttpMethod)) return b1[1] as HttpMethod;
+    const b2 = /^\s*['"`]([A-Z]+)['"`]\s*={2,3}\s*method\s*$/.exec(cond);
+    if (b2 && STANDARD_METHODS.includes(b2[1] as HttpMethod)) return b2[1] as HttpMethod;
+  }
   return null;
 }
 
 function sliceSwitchMethodBranches(code: string, target: HttpMethod): string {
-  const switchRe = /\bswitch\s*\(\s*[\w$.]*\.method\s*\)\s*\{/g;
+  const switchRe = /\bswitch\s*\(\s*(?:[\w$.]*\.method|method)\s*\)\s*\{/g;
   let out = '';
   let cursor = 0;
   for (const match of code.matchAll(switchRe)) {
@@ -225,6 +248,7 @@ function sliceSwitchMethodBranches(code: string, target: HttpMethod): string {
  * o `responses` de un método (`GET`) contaminen a otro (`POST`/`DELETE`) dentro del mismo archivo.
  */
 export function pagesHandlerSliceForMethod(code: string, target: HttpMethod): string {
+  const allowBareMethod = /(?:\{\s*[^}]*\bmethod\b[^}]*\}\s*=\s*[\w$.]*|\bmethod\s*=\s*[\w$.]*\.method)/.test(code);
   const afterSwitch = sliceSwitchMethodBranches(code, target);
   const ifRe = /\bif\s*\(/g;
   let out = '';
@@ -240,7 +264,7 @@ export function pagesHandlerSliceForMethod(code: string, target: HttpMethod): st
     const open = idx + match[0].length - 1;
     const close = findMatching(afterSwitch, open);
     if (close === -1) continue;
-    const firstMethod = methodFromCondition(afterSwitch.slice(open + 1, close));
+    const firstMethod = methodFromCondition(afterSwitch.slice(open + 1, close), allowBareMethod);
     if (!firstMethod) continue;
 
     const firstStmt = skipStatementOrBlock(afterSwitch, close + 1);
@@ -259,7 +283,7 @@ export function pagesHandlerSliceForMethod(code: string, target: HttpMethod): st
         const nextOpen = chainEnd + elseIf[0].length - 1;
         const nextClose = findMatching(afterSwitch, nextOpen);
         if (nextClose === -1) break;
-        const condMethod = methodFromCondition(afterSwitch.slice(nextOpen + 1, nextClose));
+        const condMethod = methodFromCondition(afterSwitch.slice(nextOpen + 1, nextClose), allowBareMethod);
         const nextStmt = skipStatementOrBlock(afterSwitch, nextClose + 1);
         if (!nextStmt) break;
         if (!condMethod) hasMethodBranch = false;
@@ -323,8 +347,33 @@ async function inferMetadata(handlerBody: string, method: HttpMethod, ctx: Infer
   const query = inferQueryParams(handlerBody).filter((name) => !routeParams.has(name));
   if (query.length > 0) meta.query = query;
 
+  const flowCtx = { filePath, loader };
+  if (ctx.router === 'app') {
+    const fromEntries = [...handlerBody.matchAll(/Object\s*\.\s*fromEntries\s*\([^)]*searchParams[^)]*\)/g)];
+    if (fromEntries.length > 0) {
+      const queryRoots: Root[] = fromEntries.map((m) => ({ expr: m[0], path: [] }));
+      const tracked = await inferTrackedQueryInfo(handlerBody, queryRoots, flowCtx);
+      if (tracked.source === 'schema' || tracked.source === 'type') {
+        applyQuerySchema(meta, tracked.schema);
+      } else if (tracked.fields.length > 0) {
+        meta.query = [...new Set([...(meta.query ?? []), ...tracked.fields])].filter((name) => !routeParams.has(name));
+      }
+    }
+  } else {
+    const pageQueryRoots: Root[] = [
+      { expr: 'req.query', path: [] },
+      { expr: 'request.query', path: [] },
+      ...destructuredRequestAliases(handlerBody, ['req', 'request'], 'query').map((expr) => ({ expr, path: [] })),
+    ];
+    const tracked = await inferTrackedQueryInfo(handlerBody, pageQueryRoots, flowCtx);
+    if (tracked.source === 'schema' || tracked.source === 'type') {
+      applyQuerySchema(meta, tracked.schema);
+    } else if (tracked.fields.length > 0) {
+      meta.query = [...new Set([...(meta.query ?? []), ...tracked.fields])].filter((name) => !routeParams.has(name));
+    }
+  }
+
   if (BODY_METHODS.includes(method)) {
-    const flowCtx = { filePath, loader };
     const body = ctx.router === 'app'
       ? await inferFetchBody(handlerBody, flowCtx)
       : await inferNodeBody(handlerBody, ['req', 'request'], flowCtx);
@@ -405,11 +454,53 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
     const isGraphQL = isGraphQLPath(routePath);
     const methods: HttpMethod[] = isGraphQL ? ['POST'] : detectPagesRouterMethods(code);
 
+function defaultPagesHandlerBody(code: string): { body: string; wrapperPrefix?: string } | null {
+  const inlineFn = /export\s+default\s+(?:async\s+)?function(?:\s+[\w$]+)?\s*\([^)]*\)(?:\s*:\s*[^={]+)?\s*\{/.exec(code);
+  if (inlineFn) {
+    const open = inlineFn.index + inlineFn[0].length - 1;
+    const close = findMatching(code, open);
+    if (close !== -1) return { body: code.slice(open + 1, close) };
+  }
+  const exportedLocal = resolveExportedLocal(code, 'default');
+  if (exportedLocal) {
+    const body = findFunctionBody(code, exportedLocal);
+    if (body) return { body };
+  }
+  const wrapped = /export\s+default\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)/.exec(code);
+  if (wrapped) {
+    const body = findFunctionBody(code, wrapped[2]);
+    if (body) return { body, wrapperPrefix: `${wrapped[1]}(${wrapped[2]})` };
+  }
+  return null;
+}
+
+function expandCalledLocalHelpers(code: string, entryBody: string, depth = 0, seen = new Set<string>()): string {
+  if (depth > 2) return entryBody;
+  let out = entryBody;
+  for (const match of entryBody.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const name = match[1];
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const helperBody = findFunctionBody(code, name);
+    if (!helperBody) continue;
+    out += '\n' + expandCalledLocalHelpers(code, helperBody, depth + 1, seen);
+  }
+  return out;
+}
+
+/** Aísla el handler por defecto y solo las funciones auxiliares invocadas en la rama del método objetivo. */
+function isolatePagesHandlerForMethod(code: string, target: HttpMethod): string {
+  const entry = defaultPagesHandlerBody(code);
+  if (!entry) return pagesHandlerSliceForMethod(code, target);
+  const sliced = pagesHandlerSliceForMethod(entry.body, target);
+  const expanded = expandCalledLocalHelpers(code, sliced);
+  return entry.wrapperPrefix ? `${entry.wrapperPrefix}\n${expanded}` : expanded;
+}
     // Pages Router expone un único handler: se recorta por método para aislar ramas `if`/`switch` sobre `req.method`.
     const methodsMetadata: Endpoint['methodsMetadata'] = {};
     if (!isGraphQL) {
       for (const method of methods) {
-        const sliced = pagesHandlerSliceForMethod(code, method);
+        const sliced = isolatePagesHandlerForMethod(code, method);
         const meta = await inferMetadata(sliced, method, { filePath: absolute, loader, auth, routePath, router: 'pages' });
         if (meta) methodsMetadata[method] = meta;
       }

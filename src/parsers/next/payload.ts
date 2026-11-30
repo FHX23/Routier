@@ -15,10 +15,67 @@ const MAX_DEPTH = 4;
 const PAYLOAD_COOKIE = 'payload-token';
 const PAYLOAD_AUTH: AuthRequirement = { type: 'session', cookie: PAYLOAD_COOKIE };
 
-function configCandidates(cwd: string): string[] {
-  const dirs = ['', 'src'];
+const STANDARD_METHODS: readonly HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+
+async function configCandidates(cwd: string, loader: SourceLoader): Promise<string[]> {
+  const dirs = ['', 'src', 'src/payload'];
   const exts = ['ts', 'js', 'mjs'];
-  return dirs.flatMap((dir) => exts.map((ext) => (dir ? `${dir}/payload.config.${ext}` : `payload.config.${ext}`)));
+  const defaults = dirs.flatMap((dir) => exts.map((ext) => (dir ? `${dir}/payload.config.${ext}` : `payload.config.${ext}`)));
+  const pkgRaw = await loader.load(path.join(cwd, 'package.json'));
+  const custom: string[] = [];
+  if (pkgRaw) {
+    for (const match of pkgRaw.matchAll(/PAYLOAD_CONFIG_PATH=([^\s'"&;\\]+)/g)) {
+      if (match[1]) custom.push(match[1].replace(/^\.\//, ''));
+    }
+  }
+  return [...new Set([...custom, ...defaults])];
+}
+
+function mergeSynthesizedEndpoint(endpoints: Endpoint[], entry: Endpoint) {
+  const existing = endpoints.find((ep) => ep.path === entry.path);
+  if (!existing) {
+    endpoints.push(entry);
+    return;
+  }
+  for (const method of entry.methods) {
+    if (existing.methods.includes(method)) continue;
+    existing.methods.push(method);
+    const meta = entry.methodsMetadata?.[method];
+    if (meta) {
+      existing.methodsMetadata ??= {};
+      existing.methodsMetadata[method] = meta;
+    }
+  }
+}
+
+async function appendCustomEndpoints(
+  endpoints: Endpoint[],
+  rawList: string | undefined,
+  prefix: string,
+  configAbs: string,
+  cwd: string,
+  loader: SourceLoader,
+) {
+  const trimmed = rawList?.trim();
+  if (!trimmed?.startsWith('[') || findMatching(trimmed, 0) !== trimmed.length - 1) return;
+  for (const item of splitTopLevel(trimmed.slice(1, -1))) {
+    const resolved = await resolveObjectEntry(item, configAbs, loader);
+    if (!resolved) continue;
+    const epProps = objectLiteralProps(resolved.objectText);
+    const epPath = parseStringLiteral(epProps.get('path') ?? '');
+    const epMethod = parseStringLiteral(epProps.get('method') ?? '')?.toUpperCase() as HttpMethod | undefined;
+    if (!epPath || !epMethod || !STANDARD_METHODS.includes(epMethod)) continue;
+    const fullPath = `${prefix}${epPath.startsWith('/') ? epPath : `/${epPath}`}`.replace(/\/+/g, '/');
+    const sourceFile = path.relative(cwd, resolved.filePath).replace(/\\/g, '/');
+    mergeSynthesizedEndpoint(endpoints, {
+      path: fullPath,
+      methods: [epMethod],
+      fileType: 'rest',
+      sourceFile,
+      router: 'app',
+      methodsMetadata: { [epMethod]: buildMeta({ status: 200 }) },
+    });
+  }
 }
 
 function extractObjectLiteralForSymbol(code: string, symbolName: string): string | null {
@@ -266,7 +323,7 @@ function buildMeta(options: {
  */
 export async function scanPayloadRoutes(cwd: string, loader: SourceLoader): Promise<Endpoint[]> {
   let configRel: string | null = null;
-  for (const candidate of configCandidates(cwd)) {
+  for (const candidate of await configCandidates(cwd, loader)) {
     if (existsSync(path.join(cwd, candidate))) {
       configRel = candidate;
       break;
@@ -414,6 +471,7 @@ export async function scanPayloadRoutes(cwd: string, loader: SourceLoader): Prom
           },
         );
       }
+      await appendCustomEndpoints(endpoints, props.get('endpoints'), basePath, resolved.filePath, cwd, loader);
     }
   }
 
@@ -449,6 +507,8 @@ export async function scanPayloadRoutes(cwd: string, loader: SourceLoader): Prom
       });
     }
   }
+
+  await appendCustomEndpoints(endpoints, rootProps.get('endpoints'), apiPrefix, configAbs, cwd, loader);
 
   return endpoints;
 }

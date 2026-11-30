@@ -78,3 +78,15 @@ test('scanProject synthesizes Payload CMS collection, upload, auth and global RE
   assert.ok(postman.item.length > 0);
   assert.ok(insomnia.resources.length > 2);
 });
+
+test('scanProject discovers nested src/payload/payload.config.ts and synthesizes custom top-level and collection endpoints', async () => {
+  const scan = await scanProject({ cwd: path.resolve('tests/fixtures/next-payload-nested') });
+  const byPath = new Map(scan.endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  assert.ok(byPath.get('/api/posts'));
+  assert.ok(byPath.get('/api/posts/:id'));
+  assert.ok(byPath.get('/api/globals/site-settings'));
+  assert.deepEqual(byPath.get('/api/posts/publish')?.methods, ['POST']);
+  assert.deepEqual(byPath.get('/api/checkout-intent')?.methods, ['POST']);
+  assert.deepEqual(byPath.get('/api/catalog')?.methods, ['GET']);
+});

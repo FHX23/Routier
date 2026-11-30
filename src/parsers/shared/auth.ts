@@ -352,13 +352,22 @@ export class AuthDetector {
         : ['/:path*'];
       const regexes = matchers.map(matcherToRegex).filter((regex): regex is RegExp => regex !== null);
 
-      // Rutas públicas: literales '/api/...' mencionados en el middleware (listas de excepciones).
-      // `/api` y `/api/` sueltos suelen ser condiciones generales (`startsWith('/api/')`), no excepciones.
-      const publicPrefixes = [...code.matchAll(/(['"`])(\/api\/[^'"`\s]+)\1/g)].map((m) => m[2]);
+      // Rutas públicas: literales '/api/...' fuera de `matcher` (listas de excepciones con prefijo o globs `*`/`**`).
+      const codeWithoutMatcher = matcherBlock ? code.replace(matcherBlock[0], '') : code;
+      const publicMatchers = [...codeWithoutMatcher.matchAll(/(['"`])(\/api\/[^'"`\s]+)\1/g)].map((m) => {
+        const pattern = m[2];
+        if (!pattern.includes('*')) return (route: string) => route.startsWith(pattern);
+        const regexSource = pattern
+          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*\*/g, '.*')
+          .replace(/\*/g, '[^/]+');
+        const regex = new RegExp(`^${regexSource}$`);
+        return (route: string) => regex.test(route);
+      });
 
       return (route: string) => {
         if (!regexes.some((regex) => regex.test(route))) return false;
-        return !publicPrefixes.some((prefix) => route.startsWith(prefix));
+        return !publicMatchers.some((matches) => matches(route));
       };
     }
     return null;

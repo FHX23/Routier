@@ -1,0 +1,11 @@
+{
+  "name": "next-payload-nested-fixture",
+  "private": true,
+  "scripts": {
+    "dev": "PAYLOAD_CONFIG_PATH=src/payload/payload.config.ts ts-node src/server.ts"
+  },
+  "dependencies": {
+    "next": "^14.2.0",
+    "payload": "^2.10.0"
+  }
+}

@@ -91,3 +91,30 @@ test('scanNextRoutes binds omitted default parameters in response helper wrapper
   assert.ok(post?.responses?.[201]);
   assert.equal(post?.responses?.[400]?.schema?.properties?.error?.type, 'string');
 });
+
+test('scanNextRoutes isolates switch(method) helper calls, handles negative method guards, 2-arg Zod wrappers, searchParams Object.fromEntries and middleware globs', async () => {
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/next-pages-patterns') });
+  const byPath = new Map(routes.map((r) => [r.path, r]));
+
+  const inv = byPath.get('/api/invitations/:slug');
+  assert.ok(inv);
+  assert.deepEqual(inv.methods.sort(), ['GET', 'POST', 'PUT']);
+  // Glob allowlist /api/invitations/* disables middleware auth requirement
+  assert.equal(inv.methodsMetadata?.GET?.auth, undefined);
+  assert.deepEqual(inv.methodsMetadata?.GET?.query, ['filter']);
+  assert.equal(inv.methodsMetadata?.GET?.body, undefined);
+
+  assert.equal(inv.methodsMetadata?.POST?.bodySchema?.properties?.email?.format, 'email');
+  assert.equal(inv.methodsMetadata?.POST?.query, undefined);
+
+  assert.deepEqual(inv.methodsMetadata?.PUT?.query, ['inviteToken']);
+  assert.equal(inv.methodsMetadata?.PUT?.bodySchema?.properties?.accept?.type, 'boolean');
+
+  const health = byPath.get('/api/protected/health');
+  assert.deepEqual(health?.methods, ['GET']);
+  assert.equal(health?.methodsMetadata?.GET?.auth?.type, 'session');
+
+  const card = byPath.get('/api/card')?.methodsMetadata?.GET;
+  assert.deepEqual(card?.query?.sort(), ['theme', 'title']);
+  assert.equal(card?.querySchema?.properties?.title?.type, 'string');
+});

@@ -29,7 +29,7 @@ export interface FlowContext {
   loader: SourceLoader;
 }
 
-interface Root {
+export interface Root {
   /** Expresión que representa el valor (`body`, `req.body`, `req.body.article`). */
   expr: string;
   /** Ruta dentro del valor rastreado (`['article']`). */
@@ -385,8 +385,8 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
       if (schema) setSchema(here, schema, 'schema');
     }
 
-    // Validación funcional de 2 argumentos: v.parse(schema, expr), safeParse(schema, expr), Value.Decode(schema, expr)
-    const fnParse = /(?<![\w$])(?:[\w$]+\s*\.\s*)?(?:safeParse|parse|parseAsync|safeParseAsync|is|assert|Decode|Check|Parse)\s*\(/g;
+    // Validación funcional de 2 argumentos: v.parse(schema, expr), validateWithSchema(schema, expr), Value.Decode(schema, expr)
+    const fnParse = /(?<![\w$])(?:[\w$]+\s*\.\s*)?(?:safeParse|parse|parseAsync|safeParseAsync|is|assert|Decode|Check|Parse|(?:validate|parse|verify|check|decode)[A-Za-z0-9_$]*)\s*\(/g;
     for (const match of code.matchAll(fnParse)) {
       const open = match.index! + match[0].length - 1;
       const close = findMatching(code, open);
