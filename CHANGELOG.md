@@ -8,8 +8,10 @@ This release was driven by testing Routier against nine real projects (three pri
 
 ### Added
 
-- **Astro `APIRoute` adapter (`scanAstroRoutes`)**: detects `src/pages/**` endpoints (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `DEL` and `ALL` branches split by `request.method`), `@supabase/ssr` / `cookies.get(...)` session guards, imperative TypeScript validator return shapes (`ValidationResult<T>`), parameterized TypeScript generics and cross-file Fetch response helpers.
-- **Payload CMS collection and global route synthesis**: reads `payload.config.*` in Next.js projects to synthesize CRUD, `upload` (`multipart/form-data`), `auth` (`/login`, `/logout`, `/me`, `/refresh-token`) and `/globals/*` REST routes with `payload-token` security derived from `access` rules, without overriding explicit App/Pages Router handlers.
+- **Astro `APIRoute` adapter (`scanAstroRoutes`)**: detects `src/pages/**` endpoints (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `DEL`, `ALL` branches split by `request.method`, and Astro v2 lowercase handlers `get`, `post`, `del`… plus `await context.request.json()`), `@supabase/ssr` / `cookies.get(...)` session guards, imperative TypeScript validator return shapes (`ValidationResult<T>`), parameterized TypeScript generics and cross-file Fetch response helpers.
+- **Payload CMS collection and global route synthesis**: reads `payload.config.*` (including `src/payload/payload.config.*` and `PAYLOAD_CONFIG_PATH` scripts) in Next.js projects to synthesize CRUD, `upload` (`multipart/form-data`), `auth` (`/login`, `/logout`, `/me`, `/refresh-token`), `/globals/*` and custom `endpoints` REST routes with `payload-token` security derived from `access` rules, without overriding explicit App/Pages Router handlers.
+- Fastify: `fluent-json-schema` (`S.object().prop(...)`), `Type.Intersect([...])`, `@fastify/autoload` `dirNameRoutePrefix: false`, `options.prefix + '...'` route path concatenations, optional auth hooks (`authenticate_optional`), `@fastify/under-pressure` `exposeStatusRoute` and `mercurius` `/graphql` endpoint detection.
+- Next.js: isolated Pages Router per-method local helpers under `switch (method)`, negative single-method guards (`req.method !== 'GET'`), 2-argument validation helpers (`validateWithSchema(schema, req.body)`), `Object.fromEntries(searchParams)` query schemas and middleware glob allowlists (`*` / `**`).
 - **Mongoose model fallback**: infers JSON request body schemas from `new mongoose.Schema({ ... })` when Express/Node handlers pass `req.body` directly into `Model.create(...)`, `new Model(...)` or `Model.findByIdAndUpdate(...)`.
 - **GraphQL per-operation resolver auth**: infers HOF wrappers (`requireAuth`, `requireRole`…) and inline context guards on `Query` / `Mutation` resolvers, preserves them through OpenAPI (`x-routier-graphql-operations` and `components.securitySchemes`), emits operation-specific auth headers (including `disabled` optional headers) in Postman and Insomnia, and classifies auth changes in `routier diff`.
 - **Request bodies without a validation library**: bodies are inferred from TypeScript types (`as T`, `: T`, `let x: T`), generic validator return types (`ValidationResult<T>`), destructuring (with defaults), the fields a handler reads, Mongoose models, and by following the body into server actions and services two levels deep.
@@ -50,6 +52,7 @@ This release was driven by testing Routier against nine real projects (three pri
 - `detectFrameworks` returns `[]` instead of falling back to all adapters when `package.json` declares an unsupported web framework (such as Hono, Koa or SvelteKit).
 - Next.js App Router discovers `route.tsx` / `route.jsx` files, while Pages Router skips Astro `APIRoute` files and scopes `req.method` inference per HTTP method.
 - Pre-handler Express middlewares reading `req.body` without schema validation no longer overwrite or suppress the terminal controller's inferred body schema.
+- Deeply nested or self-referencing object/array schemas now fall back to valid non-null example values at maximum recursion depth (`depth > MAX_DEPTH`) for non-nullable types.
 
 ## 0.2.0 - 2026-09-26
 
