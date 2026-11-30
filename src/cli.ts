@@ -81,7 +81,7 @@ const program = new Command();
 
 program
   .name('routier')
-  .description('Scan Next.js, Express, Fastify, NestJS and GraphQL projects and generate OpenAPI, Postman and Insomnia collections.')
+  .description('Scan Next.js, Express, Fastify, NestJS, Astro and GraphQL projects and generate OpenAPI, Postman and Insomnia collections.')
   .version(version, '-v, --version', 'Print the Routier version')
   .helpCommand('help [command]', 'Show help for a command')
   .addHelpText('after', `

@@ -24,7 +24,7 @@ const TEST_FILE = /\.(test|spec)\.[jt]sx?$|\.d\.ts$/;
  * Convierte los segmentos de carpetas de Next.js en una ruta HTTP.
  * Devuelve `null` si la ruta no es pública (carpetas privadas `_x` o rutas interceptadas `(.)x`).
  */
-function segmentsToPath(segments: string[]): string | null {
+export function segmentsToPath(segments: string[]): string | null {
   const parts: string[] = [];
   for (const segment of segments) {
     if (!segment) continue;
@@ -43,7 +43,7 @@ function segmentsToPath(segments: string[]): string | null {
 }
 
 /** Ubica el directorio `app/` o `pages/` que define las rutas, anclado a un segmento completo. */
-function routeSegments(file: string, marker: RegExp): string[] | null {
+export function routeSegments(file: string, marker: RegExp): string[] | null {
   const normalized = file.replace(/\\/g, '/');
   const match = marker.exec(normalized);
   if (!match) return null;
@@ -74,7 +74,7 @@ function detectAppRouterMethods(code: string): HttpMethod[] {
 }
 
 /** Resuelve el nombre local de un método exportado (`export { handler as GET }` -> `handler`). */
-function localNameForMethod(code: string, method: HttpMethod): string {
+export function localNameForMethod(code: string, method: HttpMethod): string {
   for (const block of code.matchAll(/export\s*\{([^}]*)\}/g)) {
     for (const part of block[1].split(',')) {
       const [local, exported] = part.trim().split(/\s+as\s+/).map((s) => s.trim());
@@ -84,7 +84,7 @@ function localNameForMethod(code: string, method: HttpMethod): string {
   return method;
 }
 
-function detectPagesRouterMethods(code: string): HttpMethod[] {
+export function detectPagesRouterMethods(code: string): HttpMethod[] {
   const methods: HttpMethod[] = [];
   for (const method of STANDARD_METHODS) {
     const patterns = [
@@ -100,7 +100,7 @@ function detectPagesRouterMethods(code: string): HttpMethod[] {
 }
 
 /** Descarta endpoints de Astro (`APIRoute` o exports HTTP nombrados sin `export default` / `module.exports`). */
-function isAstroApiRoute(code: string): boolean {
+export function isAstroApiRoute(code: string): boolean {
   if (/\bfrom\s+['"]astro(?:\/[^'"]*)?['"]|\brequire\s*\(\s*['"]astro(?:\/[^'"]*)?['"]\s*\)|\bAPIRoute\b/.test(code)) {
     return true;
   }
@@ -223,7 +223,7 @@ function sliceSwitchMethodBranches(code: string, target: HttpMethod): string {
  * Recorta un handler de Pages Router al método HTTP consultado para evitar que `query`, `body`
  * o `responses` de un método (`GET`) contaminen a otro (`POST`/`DELETE`) dentro del mismo archivo.
  */
-function pagesHandlerSliceForMethod(code: string, target: HttpMethod): string {
+export function pagesHandlerSliceForMethod(code: string, target: HttpMethod): string {
   const afterSwitch = sliceSwitchMethodBranches(code, target);
   const ifRe = /\bif\s*\(/g;
   let out = '';

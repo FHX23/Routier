@@ -289,6 +289,10 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
     for (const match of code.matchAll(new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*(?::[^=]+)?=\\s*\\{\\s*\\.\\.\\.${expr}\\s*[,}]`, 'g'))) {
       queue.push({ expr: match[1], path: root.path });
     }
+    // const body = (raw ?? {}) as Record<string, unknown> / raw || {}
+    for (const match of code.matchAll(new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*(?::[^=]+)?=\\s*\\(?\\s*${expr}\\s*(?:\\?\\?|\\|\\|)\\s*\\{\\s*\\}\\s*\\)?`, 'g'))) {
+      queue.push({ expr: match[1], path: root.path });
+    }
 
     // (expr as T) en línea
     for (const match of code.matchAll(new RegExp(`${expr}(?=\\s*\\)?\\s*as\\s)`, 'g'))) {
@@ -405,6 +409,16 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
         if (param.type) {
           const schema = await schemaFromType(param.type, next);
           if (schema) setSchema(here, schema, 'type');
+        }
+        // Validador imperativo en TS puro (`validateItem(raw): ValidationResult<ItemInput>`):
+        // solo se toma el tipo de retorno cuando envuelve `data` junto a `errors`/`ok` o el nombre es de validación.
+        if (root.path.length === 0 && here.source !== 'schema' && (!param.type || param.type === 'unknown' || param.type === 'any') && fn.returnType) {
+          const retSchema = await schemaFromType(fn.returnType, next);
+          if (retSchema?.properties?.data?.properties && (retSchema.properties.errors || retSchema.properties.ok || /^(?:validate|normalize|parse|sanitize)/i.test(call.callee))) {
+            setSchema(here, retSchema.properties.data, 'type');
+          } else if (retSchema?.properties && /^(?:validate|parse)/i.test(call.callee)) {
+            setSchema(here, retSchema, 'type');
+          }
         }
         if (param.keys) for (const field of param.keys) nodeAt(here, [field]);
         if (param.name) await collect(fn.body, [{ expr: param.name, path: root.path }], tree, next, depth + 1, seen);

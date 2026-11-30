@@ -18,7 +18,7 @@ const SESSION_PATTERNS: [RegExp, SessionLibrary][] = [
   [/\bgetServerSession\s*\(/, 'next-auth'],
   [/\bgetToken\s*\(\s*\{\s*req/, 'next-auth'],
   [/\bcurrentUser\s*\(\s*\)/, 'clerk'],
-  [/\bsupabase\s*\.\s*auth\s*\.\s*getUser\s*\(/, 'supabase'],
+  [/\bsupabase\s*\.\s*auth\s*\.\s*(?:getUser|getSession)\s*\(/, 'supabase'],
   [/\bvalidateRequest\s*\(\s*\)/, 'lucia'],
   [/\bgetIronSession\s*\(/, 'iron-session'],
   [/\bpayload\s*\.\s*auth\s*\(/, 'payload'],
@@ -129,6 +129,10 @@ export class AuthDetector {
   private directLibrary(code: string, imports: ReturnType<typeof parseImports>): SessionLibrary | null {
     for (const [pattern, library] of SESSION_PATTERNS) {
       if (pattern.test(code)) return library;
+    }
+    // Supabase SSR / client.auth.getUser(): `createServerClient` de `@supabase/ssr` o `*.auth.getUser()`.
+    if ([...imports.values()].some((imp) => imp.specifier.startsWith('@supabase/')) && /\b(?:createServerClient|\.auth\.(?:getUser|getSession))\s*\(/.test(code)) {
+      return 'supabase';
     }
     // Guard de express-session sobre cualquier propiedad (`req.session?.accountId` + `401`).
     if (/\b(?:req|request)\s*\.\s*session\s*\??\.\s*[\w$]+(?![\w$])(?!\s*(?:=[^=]|\(|\?\.\s*\())/.test(code) && /\b401\b/.test(code)) {
@@ -301,7 +305,13 @@ export class AuthDetector {
 
   async sessionRequirement(code: string, filePath: string): Promise<AuthRequirement | undefined> {
     const library = await this.sessionLibrary(code, filePath);
-    return library ? { type: 'session', cookie: await this.cookieFor(library) } : undefined;
+    if (library) return { type: 'session', cookie: await this.cookieFor(library) };
+    // Guard directo con cookies.get('cookieName') + 401 (Astro / Web Standard).
+    const cookieGet = /\bcookies\s*\.\s*get\s*\(\s*(['"`])([^'"`]+)\1\s*\)/.exec(code);
+    if (cookieGet && /\b401\b/.test(code)) {
+      return { type: 'session', cookie: cookieGet[2] };
+    }
+    return undefined;
   }
 
   private middleware?: Promise<((route: string) => boolean) | null>;

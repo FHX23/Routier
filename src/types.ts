@@ -1,9 +1,9 @@
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS';
 
-export type Framework = 'next' | 'express' | 'fastify' | 'nestjs';
+export type Framework = 'next' | 'express' | 'fastify' | 'nestjs' | 'astro';
 
-/** Origen de un endpoint: App/Pages Router de Next.js o el framework backend que lo declara. */
-export type RouterType = 'app' | 'pages' | 'express' | 'fastify' | 'nestjs';
+/** Origen de un endpoint: App/Pages Router de Next.js o el framework backend/web que lo declara. */
+export type RouterType = 'app' | 'pages' | 'express' | 'fastify' | 'nestjs' | 'astro';
 
 /** Subconjunto de JSON Schema (compatible con OpenAPI 3.0) que Routier puede inferir. */
 export interface JsonSchema {

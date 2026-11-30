@@ -5,13 +5,13 @@ import { scanExpressRoutes } from './express/index.js';
 import { scanFastifyRoutes } from './fastify/index.js';
 import { scanNestRoutes } from './nestjs/index.js';
 import { scanNextRoutes } from './next/index.js';
+import { scanAstroRoutes } from './astro/index.js';
 
-export const FRAMEWORKS: readonly Framework[] = ['next', 'express', 'fastify', 'nestjs'];
+export const FRAMEWORKS: readonly Framework[] = ['next', 'express', 'fastify', 'nestjs', 'astro'];
 
 // Frameworks web fuera del alcance de Routier: si el proyecto declara uno y ninguno soportado,
 // evitamos el fallback a todos los adapters para no generar falsos positivos sobre sus rutas.
 const UNSUPPORTED_WEB_FRAMEWORKS = new Set([
-  'astro',
   '@sveltejs/kit',
   'nuxt',
   'hono',
@@ -41,6 +41,7 @@ const ADAPTERS: Record<Framework, Adapter> = {
   express: scanExpressRoutes,
   fastify: scanFastifyRoutes,
   nestjs: scanNestRoutes,
+  astro: async (options) => ({ endpoints: await scanAstroRoutes(options), warnings: [] }),
 };
 
 /**
@@ -59,6 +60,7 @@ export async function detectFrameworks(cwd: string): Promise<Framework[]> {
 
   const found: Framework[] = [];
   if (deps.next) found.push('next');
+  if (deps.astro) found.push('astro');
   if (deps['@nestjs/core']) {
     // NestJS corre sobre Express o Fastify: sus rutas se leen de los controladores.
     found.push('nestjs');

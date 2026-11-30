@@ -11,7 +11,7 @@
     },
     "framework": {
       "type": "string",
-      "enum": ["auto", "next", "express", "fastify", "nestjs"],
+      "enum": ["auto", "next", "express", "fastify", "nestjs", "astro"],
       "default": "auto",
       "description": "Backend framework to scan. 'auto' detects it from package.json."
     },

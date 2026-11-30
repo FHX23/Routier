@@ -456,6 +456,7 @@ interface TypeContext {
   filePath: string;
   loader: SourceLoader;
   depth: number;
+  typeArgs?: Map<string, { type: string; ctx: TypeContext }>;
 }
 
 async function locate(name: string, ctx: TypeContext): Promise<{ code: string; filePath: string; name: string } | null> {
@@ -828,6 +829,19 @@ export async function typeTextToSchema(typeText: string, ctx: TypeContext): Prom
   const literal = parseStringLiteral(text);
   if (literal !== null) return finish({ type: 'string', enum: [literal] });
 
+  const bound = ctx.typeArgs?.get(text);
+  if (bound && ctx.depth < MAX_DEPTH) {
+    const resolved = await typeTextToSchema(bound.type, { ...bound.ctx, depth: ctx.depth + 1 });
+    optional ||= resolved.optional;
+    return finish(resolved.schema);
+  }
+
+  const generic = /^([\w$]+)\s*<([\s\S]+)>$/.exec(text);
+  if (generic && ctx.depth < MAX_DEPTH) {
+    const resolved = await resolveTypeSchema(generic[1], { ...ctx, depth: ctx.depth + 1 }, splitTypeLevel(generic[2], ','));
+    if (resolved) return finish(resolved);
+  }
+
   if (/^[\w$]+$/.test(text) && ctx.depth < MAX_DEPTH) {
     const resolved = await resolveTypeSchema(text, { ...ctx, depth: ctx.depth + 1 });
     if (resolved) return finish(resolved);
@@ -835,8 +849,21 @@ export async function typeTextToSchema(typeText: string, ctx: TypeContext): Prom
   return finish({});
 }
 
+function parseGenericParams(rawParams: string, rawArgs: string[] | undefined, callerCtx: TypeContext): Map<string, { type: string; ctx: TypeContext }> | undefined {
+  const params = splitTypeLevel(rawParams, ',');
+  if (params.length === 0) return undefined;
+  const map = new Map<string, { type: string; ctx: TypeContext }>();
+  params.forEach((param, idx) => {
+    const [lhs, defaultType] = param.split('=').map((s) => s.trim());
+    const name = /^([\w$]+)/.exec(lhs)?.[1];
+    const arg = rawArgs?.[idx]?.trim() || defaultType;
+    if (name && arg) map.set(name, { type: arg, ctx: callerCtx });
+  });
+  return map.size > 0 ? map : undefined;
+}
+
 /** Resuelve un nombre de tipo (clase DTO, enum, alias de unión de literales o schema Zod) a JSON Schema. */
-export async function resolveTypeSchema(name: string, ctx: TypeContext): Promise<JsonSchema | null> {
+export async function resolveTypeSchema(name: string, ctx: TypeContext, rawTypeArgs?: string[]): Promise<JsonSchema | null> {
   if (!name || ctx.depth > MAX_DEPTH) return null;
   const found = await locate(name, ctx);
   if (!found) {
@@ -847,8 +874,10 @@ export async function resolveTypeSchema(name: string, ctx: TypeContext): Promise
     return (await resolveSchemaByName(name, ctx.filePath, ctx.loader))
       ?? (await interpretSchema(name, ctx.filePath, ctx.loader));
   }
-  const local = { ...ctx, filePath: found.filePath };
   const escaped = found.name.replace(/\$/g, '\\$');
+  const genericHeader = new RegExp(`(?:type|interface|class)\\s+${escaped}\\s*<([^>]+)>`).exec(found.code);
+  const typeArgs = genericHeader ? parseGenericParams(genericHeader[1], rawTypeArgs, ctx) : undefined;
+  const local: TypeContext = { ...ctx, filePath: found.filePath, ...(typeArgs ? { typeArgs } : {}) };
 
   const enumMatch = new RegExp(`enum\\s+${escaped}\\s*\\{`).exec(found.code);
   if (enumMatch) {
@@ -882,7 +911,7 @@ export async function resolveTypeSchema(name: string, ctx: TypeContext): Promise
 }
 
 function findInterface(code: string, name: string): ClassDeclaration | null {
-  const match = new RegExp(`interface\\s+${name.replace(/\$/g, '\\$')}\\b([^{]*)\\{`).exec(code);
+  const match = new RegExp(`interface\\s+${name.replace(/\$/g, '\\$')}\\b(?:\\s*<[^>]*>)?([^{]*)\\{`).exec(code);
   if (!match) return null;
   const open = match.index + match[0].length - 1;
   const close = findMatching(code, open);

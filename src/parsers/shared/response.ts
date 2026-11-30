@@ -391,7 +391,7 @@ export async function inferFetchResponses(
     if (close === -1) continue;
     const args = splitTopLevel(handlerBody.slice(open + 1, close));
     const resolvedStatuses = statusFromInit(args[1]);
-    const statuses = resolvedStatuses.length > 0 ? resolvedStatuses : (match[1] === 'NextResponse' ? [200] : []);
+    const statuses = resolvedStatuses.length > 0 ? resolvedStatuses : [200];
     for (const status of statuses) {
       const schema = status !== 204 && args[0] ? await inferPayloadSchema(args[0], handlerBody, filePath, loader) : null;
       if (schema && !responses[status]?.schema) {
@@ -416,7 +416,13 @@ export async function inferFetchResponses(
       seen.add(key);
 
       const fn = await resolveCalleeFunction(name, filePath, loader, handlerBody);
-      if (!fn || !/\b(?:NextResponse|Response)\b/.test(fn.body)) continue;
+      if (!fn) continue;
+      const fnFileCode = (await loader.load(fn.filePath)) ?? '';
+      const producesResponse =
+        /\b(?:NextResponse|Response)\b/.test(fn.body)
+        || /\bResponse\b/.test(fn.returnType ?? '')
+        || (depth === 0 && /\b(?:NextResponse|Response)\b/.test(fnFileCode) && /\b[\w$]+\s*\(/.test(fn.body));
+      if (!producesResponse) continue;
       const body = substituteCallArgs(fn, callArgs);
       const nested = await inferFetchResponses(body, fn.returnType, fn.filePath, loader, depth + 1, seen);
       mergeResponses(responses, nested);

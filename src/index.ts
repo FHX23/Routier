@@ -4,6 +4,7 @@ export { scanNextRoutes } from './parsers/next/index.js';
 export { scanExpressRoutes } from './parsers/express/index.js';
 export { scanFastifyRoutes } from './parsers/fastify/index.js';
 export { scanNestRoutes } from './parsers/nestjs/index.js';
+export { scanAstroRoutes } from './parsers/astro/index.js';
 export { scanGraphQLSchema } from './parsers/graphql/index.js';
 export { generateOpenAPI, parseOpenAPI } from './generators/openapi.js';
 export { diffOpenAPI, formatDiffMarkdown } from './diff.js';

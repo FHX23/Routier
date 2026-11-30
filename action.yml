@@ -12,7 +12,7 @@ inputs:
     required: false
     default: '.'
   framework:
-    description: 'Framework to scan (auto, next, express, fastify, nestjs).'
+    description: 'Framework to scan (auto, next, express, fastify, nestjs, astro).'
     required: false
     default: 'auto'
   format:
