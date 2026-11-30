@@ -7,7 +7,7 @@
 
 **Routier** scans the source code of your API and generates ready-to-import **OpenAPI 3**, **Postman** and **Insomnia** collections — no decorators, annotations or running server required.
 
-It supports **Next.js** (App Router and Pages Router), **Express**, **Fastify**, **NestJS** and **GraphQL** schemas, and infers authentication (Bearer tokens and cookie sessions), query parameters, request bodies and response schemas from your Zod, Joi, Yup, Valibot, TypeBox and JSON Schema validators, DTOs, TypeScript types or simply from your handlers.
+It supports **Next.js** (App Router, Pages Router and Payload CMS collections), **Express**, **Fastify**, **NestJS**, **Astro** (`APIRoute`) and **GraphQL** schemas, and infers authentication (Bearer tokens, cookie sessions and per-operation GraphQL resolver guards), query parameters, request bodies and response schemas from your Zod, Joi, Yup, Valibot, TypeBox and JSON Schema validators, DTOs, Mongoose models, TypeScript types or simply from your handlers.
 
 [Leer en español](./README.es.md)
 
@@ -77,11 +77,12 @@ The framework is detected from your `package.json`. Use `--framework` to force o
 
 | | Routes | Auth & headers | Query params | Request body | Responses |
 | --- | --- | --- | --- | --- | --- |
-| **Next.js** | `app/**/route.{ts,tsx,js,jsx,mjs}` handlers, `pages/api/**` (methods and inference scoped per `req.method` check), route groups, dynamic and catch-all segments, `export { handler as GET }`, `export const { GET, POST } = handlers` | sessions from next-auth (`auth()`, `getServerSession`), better-auth, Clerk, Supabase, Lucia and Payload CMS (`payload.auth()`), also through helper functions and `middleware.ts`/`proxy.ts`; `req.headers.get()`, `headers()` | `searchParams.get()`, `req.query` | `await req.json()` (`POST`, `PUT`, `PATCH`, `DELETE`) validated with Zod, Yup or Valibot, typed (`as T`, `: T`), destructured or passed to server actions; `formData()` (multipart, keeping `as string`/numeric casts as strings) and `text()` | `NextResponse<T>` return types, `NextResponse.json()` / `Response.json()` / `new NextResponse()` (including `200`, ternary/variable status codes, spreads, template literals, and cross-file response wrappers), `204` responses |
-| **Express** | `app.get()`, `router.post()`, chained `.use()` / `.method()` / `.route('/x').get().post()`, nested `app.use('/prefix', router)` across ESM and CommonJS files, inline/chained `Router().use(...)` and routes mounted from arrays | auth middlewares (`requireAuth`, `passport.authenticate`, `auth.optional`…), `express-session` guards (`req.session.*` + `401`), Passport cookie-JWT strategies (including 1-level wrappers), `req.get()`, `req.header()` | `req.query` (and destructured `const { a } = req.query`), also when passed to services | validator middlewares with Zod, Joi, Yup or Valibot (`validate({ body, query })`), `req.body` usage (`POST`, `PUT`, `PATCH`, `DELETE`, isolated from pre-handler middleware reads), wrapped/curried multer & `req.file`/`req.files` | `Response<T>` generics, `res.status(code).json()` (including `200`, ternary/variable status), `res.send()`, `res.sendFile()`, `res.writeHead()`, literal/spread JSON objects, `res.sendStatus()`, cross-file response helpers |
+| **Next.js** | `app/**/route.{ts,tsx,js,jsx,mjs}` handlers, `pages/api/**` (methods and inference scoped per `req.method` check), route groups, dynamic and catch-all segments, `export { handler as GET }`, `export const { GET, POST } = handlers`, plus Payload CMS collections/globals from `payload.config.*` | sessions from next-auth (`auth()`, `getServerSession`), better-auth, Clerk, Supabase, Lucia and Payload CMS (`payload.auth()`, collection `access` rules → `payload-token`), also through helper functions and `middleware.ts`/`proxy.ts`; `req.headers.get()`, `headers()` | `searchParams.get()`, `req.query` | `await req.json()` (`POST`, `PUT`, `PATCH`, `DELETE`) validated with Zod, Yup or Valibot, typed (`as T`, `: T`), imperative TS validators, destructured or passed to server actions; `formData()` (multipart, keeping `as string`/numeric casts as strings), Payload collection fields and `text()` | `NextResponse<T>` return types, `NextResponse.json()` / `Response.json()` / `new NextResponse()` (including `200`, ternary/variable status codes, spreads, template literals, and cross-file response wrappers), `204` responses |
+| **Astro** | `src/pages/**` `APIRoute` endpoints (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `DEL`, `ALL` split by `request.method` branch), dynamic and catch-all segments | `@supabase/ssr` (`createServerClient`, `.auth.getUser()`), direct `cookies.get(...)` + `401` guards, `request.headers.get()` | `url.searchParams.get()` | `await request.json()` (`POST`, `PUT`, `PATCH`, `DELETE`) with Zod, imperative TS validators (`ValidationResult<T>`), typed casts or field reads; `formData()` and `text()` | `new Response()` / `Response.json()` and cross-file response helpers (including default status parameters and `204`) |
+| **Express** | `app.get()`, `router.post()`, chained `.use()` / `.method()` / `.route('/x').get().post()`, nested `app.use('/prefix', router)` across ESM and CommonJS files, inline/chained `Router().use(...)` and routes mounted from arrays | auth middlewares (`requireAuth`, `passport.authenticate`, `auth.optional`…), `express-session` guards (`req.session.*` + `401`), Passport cookie-JWT strategies (including 1-level wrappers), `req.get()`, `req.header()` | `req.query` (and destructured `const { a } = req.query`), also when passed to services | validator middlewares with Zod, Joi, Yup or Valibot (`validate({ body, query })`), `req.body` usage (`POST`, `PUT`, `PATCH`, `DELETE`, isolated from pre-handler middleware reads), Mongoose model fallback (`Model.create`, `new Model`), wrapped/curried multer & `req.file`/`req.files` | `Response<T>` generics, `res.status(code).json()` (including `200`, ternary/variable status), `res.send()`, `res.sendFile()`, `res.writeHead()`, literal/spread JSON objects, `res.sendStatus()`, cross-file response helpers |
 | **Fastify** | `fastify.get()`, `fastify.route({ method, url })`, `register(plugin, { prefix })`, inline plugins, `@fastify/autoload` (including `autohooks`) | `onRequest` / `preHandler` hooks, `addHook` with auth functions or session checks | `schema.querystring`, `request.query` | `schema.body` (`POST`, `PUT`, `PATCH`, `DELETE`) with JSON Schema, TypeBox, Zod, Joi, Yup or Valibot; multipart uploads | `schema.response` (`200`, `201`, `2xx`, `400`…), `reply.code()` / `reply.status()` |
-| **NestJS** | `@Controller` + `@Get/@Post/…`, `setGlobalPrefix` (also from `ConfigService.get(key, defaultValue)`, config defaults and `exclude`), URI versioning and `@Version` | `@UseGuards(AuthGuard)` (including `OptionalJwtAuthGuard` as optional bearer security), `@ApiBearerAuth`, `@Public()` opt-out, `applyDecorators(...)` composite decorators, `consumer.apply(AuthMiddleware).forRoutes(...)`, `@Headers('x')` | `@Query('x')` (preserving types, optionality and `Parse*Pipe`), `@Query() dto`, `@Query() query` followed into services | `@Body() dto` (`POST`, `PUT`, `PATCH`, `DELETE`) with class-validator DTOs, `PartialType`/`PickType`/`OmitType`, `ZodValidationPipe`, `FileInterceptor` uploads | `@Api*Response` / `@ApiResponse`, `@HttpCode` (including `301`/`302`/`303`/`307`/`308`), controller return types (`Promise<Dto>`) |
-| **GraphQL** | `.graphql` / `.gql` files and static `gql` / `typeDefs` templates, `extend type`, custom root types | — | — | variables generated for scalars, enums and input objects | selection sets built from schema return types |
+| **NestJS** | `@Controller` + `@Get/@Post/…`, `setGlobalPrefix` (also from `ConfigService.get(key, defaultValue)`, config defaults and `exclude`), URI versioning and `@Version` | `@UseGuards(AuthGuard)` (including `OptionalJwtAuthGuard` as optional bearer security, prioritized before `@ApiBearerAuth`), `@ApiBearerAuth`, `@Public()` opt-out, `applyDecorators(...)` composite decorators, `consumer.apply(AuthMiddleware).forRoutes(...)`, `@Headers('x')` | `@Query('x')` (preserving types, optionality and `Parse*Pipe`), `@Query() dto`, `@Query() query` followed into services | `@Body() dto` (`POST`, `PUT`, `PATCH`, `DELETE`) with class-validator DTOs, `PartialType`/`PickType`/`OmitType`, `ZodValidationPipe`, `FileInterceptor` uploads | `@Api*Response` / `@ApiResponse`, `@HttpCode` (including `301`/`302`/`303`/`307`/`308`), controller and 1-hop service return types (`Promise<Dto>`) |
+| **GraphQL** | `.graphql` / `.gql` files and static `gql` / `typeDefs` templates, `extend type`, custom root types | endpoint-level auth plus per-operation resolver HOF wrappers (`requireAuth`, `requireRole`…) and inline context guards | — | variables generated for scalars, enums and input objects | selection sets built from schema return types |
 
 Zod support covers Zod 3 and 4 (including named imports such as `import { object, string } from 'zod'`): nested objects, arrays, enums (including 2-arg `z.enum(..., { error })`), literals, unions (including 2-arg `z.union(..., { error })`), records, `z.email()`/`z.uuid()`/`z.url()`, `.optional()`, `.nullable()`, `.nullish()`, `.default()`, `.extend()`, `.pick()`, `.omit()`, `.partial()`, imported numeric constants in `.min()`/`.max()`, nested generics (`<Record<string, unknown>>`), and schemas imported from other files (relative paths, `tsconfig.json` `paths`/`baseUrl` aliases and `@/`). Joi (`Joi.object<T>().keys(...)`, `.valid(...CONST_ARRAY)` spreads, destructured `body`/`query`), Yup (`yup.object({...})`, named imports and `InferType<typeof schema>`), Valibot (`v.object({...})`, `v.pipe(...)`, `v.parse(...)` and `v.InferInput<typeof schema>`) and TypeBox (`Type.Object(...)`, `Static<typeof schema>`) are interpreted too, as are TypeScript types such as `Partial<Omit<T, 'id'>>`, `z.infer<typeof schema>`, and Prisma enums (both const enums and `prisma/schema.prisma` fallback for `@prisma/client` imports). In monorepos whose root `package.json` omits `name`/`version`, exported OpenAPI metadata falls back to the scanned subproject's `package.json`.
 
@@ -129,7 +130,7 @@ Lists the endpoints and GraphQL operations found in a project.
 | Option | Description | Default |
 | --- | --- | --- |
 | `--cwd <path>` | Project directory | `.` |
-| `--framework <name>` | `auto`, `next`, `express`, `fastify` or `nestjs` | `auto` |
+| `--framework <name>` | `auto`, `next`, `express`, `fastify`, `nestjs` or `astro` | `auto` |
 | `--graphql-schema <path>` | Explicit GraphQL schema file | auto-detected |
 | `--exclude <globs...>` | Glob patterns to skip | — |
 | `--json` | Print the raw result as JSON (useful in scripts and CI) | — |
@@ -156,7 +157,7 @@ Compares a baseline OpenAPI specification against a live scan of the project (or
 | `--cwd <path>` | Project directory | `.` |
 | `--base <file>` | Baseline OpenAPI JSON file | `<out>/routier-openapi.json` |
 | `--head <file>` | Target OpenAPI JSON file (omit to scan source code) | live scan |
-| `--framework <name>` | `auto`, `next`, `express`, `fastify` or `nestjs` | `auto` |
+| `--framework <name>` | `auto`, `next`, `express`, `fastify`, `nestjs` or `astro` | `auto` |
 | `--graphql-schema <path>` | Explicit GraphQL schema file | auto-detected |
 | `--exclude <globs...>` | Glob patterns to skip | — |
 | `--format <format>` | `text`, `markdown` or `json` | `text` |
@@ -237,29 +238,29 @@ const openapi = generateOpenAPI(scan, { baseUrl: 'https://api.example.com', titl
 const postman = generatePostmanCollection(openapi, { baseUrl: 'https://api.example.com', groupBy: 'method' });
 ```
 
-Also exported: `diffOpenAPI`, `formatDiffMarkdown`, `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` and all the TypeScript types (`ScanResult`, `Endpoint`, `JsonSchema`, `ApiDiffResult`, …).
+Also exported: `diffOpenAPI`, `formatDiffMarkdown`, `scanNextRoutes`, `scanExpressRoutes`, `scanFastifyRoutes`, `scanNestRoutes`, `scanAstroRoutes`, `scanGraphQLSchema`, `parseOpenAPI`, `generateInsomniaExport`, `writeExports`, `loadConfig`, `resolveConfig`, `validateConfig`, `detectFrameworks` and all the TypeScript types (`ScanResult`, `Endpoint`, `JsonSchema`, `ApiDiffResult`, …).
 
 ## Limitations
 
 Routier reads your code statically and never executes it, so it only sees what is written literally:
 
-- Frameworks outside the four supported adapters (Next.js, Express, Fastify, NestJS) — such as Astro `APIRoute` projects, Hono, Koa or SvelteKit — are skipped cleanly when declared in `package.json`. Next.js Server Actions (`"use server"`) and WebSocket gateways are also out of scope.
-- Routes whose paths are built at runtime (`app.get(prefix + '/x')`, route tables loaded from other modules or generated dynamically) are skipped. Literal arrays walked with `forEach` are supported.
-- Validation libraries other than Zod, Joi, Yup, Valibot, TypeBox, class-validator and JSON Schema (for example ArkType, Superstruct or custom imperative validator functions) are not interpreted; Routier then falls back to the fields your handler reads.
-- GraphQL operations are read from SDL (with endpoint-level auth). Code-first schemas (NestJS `@Resolver`, Pothos, TypeGraphQL…) and per-resolver HOF auth are not inferred unless a `.graphql` file is present.
-- Example values satisfy the declared validations but are not real data: IDs of existing records, unique values and custom `refine()` rules still need to be filled in by hand.
+- Frameworks outside the five supported adapters (Next.js, Express, Fastify, NestJS, Astro) — such as Hono, Koa, Nuxt or SvelteKit — are skipped cleanly when declared in `package.json`. Next.js Server Actions (`"use server"`) and WebSocket gateways are also out of scope.
+- Routes whose paths are built at runtime (`app.get(prefix + '/x')`, route tables loaded from other modules or generated dynamically) are skipped. Literal arrays walked with `forEach` and Payload CMS collections declared in `payload.config.*` are supported.
+- Validation libraries other than Zod, Joi, Yup, Valibot, TypeBox, class-validator and JSON Schema (for example ArkType or Superstruct) are not interpreted directly; Routier then falls back to TypeScript return types on imperative validators, Mongoose schemas or the fields your handler reads.
+- GraphQL operations are read from SDL (with endpoint-level and resolver HOF/inline auth). Code-first schemas (NestJS `@Resolver`, Pothos, TypeGraphQL…) are not inferred unless a `.graphql` file or static `gql` template is present.
+- Example values satisfy the declared validations but are not real data: IDs of existing records, unique values and cross-field `refine()` / `superRefine()` rules still need to be filled in by hand.
 
 If Routier misses a pattern you use, please [open an issue](https://github.com/FHX23/Routier/issues/new/choose) with a small snippet.
 
 ## Roadmap
 
-- [x] Next.js App Router and Pages Router
-- [x] GraphQL schemas (SDL)
+- [x] Next.js App Router, Pages Router and Payload CMS collections
+- [x] GraphQL schemas (SDL) and per-operation resolver auth
 - [x] OpenAPI 3, Postman and Insomnia exporters
 - [x] `routier.json` configuration
 - [x] Auth, headers, query params and Zod body inference
-- [x] Express, Fastify and NestJS
-- [x] Joi and TypeBox schemas, cookie sessions and bodies without validation libraries
+- [x] Express, Fastify, NestJS and Astro
+- [x] Joi and TypeBox schemas, cookie sessions, Mongoose models and bodies without validation libraries
 - [x] Yup and Valibot schemas
 - [x] Response schemas
 - [x] GitHub Action that keeps collections up to date and reports API changes in pull requests
