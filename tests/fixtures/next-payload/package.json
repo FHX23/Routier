@@ -1,0 +1,8 @@
+{
+  "name": "next-payload-fixture",
+  "version": "1.0.0",
+  "dependencies": {
+    "next": "^15.0.0",
+    "payload": "^3.0.0"
+  }
+}

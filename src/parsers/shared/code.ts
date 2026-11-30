@@ -562,7 +562,7 @@ export function parseImports(code: string): Map<string, ImportBinding> {
  */
 export function resolveExportedLocal(code: string, exportedName: string): string | null {
   if (exportedName === 'default') {
-    const esm = /export\s+default\s+([\w$]+)\s*;?\s*(?:$|\n)/.exec(code);
+    const esm = /export\s+default\s+([\w$]+)\s*(?:(?:satisfies|as)\s+[\w$.<>\[\]]+\s*)?;?\s*(?:$|\n)/.exec(code);
     if (esm && !['function', 'class', 'async'].includes(esm[1])) return esm[1];
     const named = /export\s+default\s+(?:async\s+)?(?:function|class)\s*\*?\s*([\w$]+)/.exec(code);
     if (named) return named[1];

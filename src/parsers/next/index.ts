@@ -8,6 +8,7 @@ import { SourceLoader } from '../shared/source.js';
 import { AuthDetector } from '../shared/auth.js';
 import { inferFetchBody, inferNodeBody } from '../shared/flow.js';
 import { applyBody } from '../shared/metadata.js';
+import { scanPayloadRoutes } from './payload.js';
 
 interface NextScanOptions {
   cwd?: string;
@@ -422,6 +423,29 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
       router: 'pages',
       methodsMetadata: Object.keys(methodsMetadata).length > 0 ? methodsMetadata : undefined,
     });
+  }
+
+  // Mezclar rutas sintetizadas de Payload CMS sin sobrescribir handlers explícitos de App/Pages Router.
+  const payloadEndpoints = await scanPayloadRoutes(cwd, loader);
+  if (payloadEndpoints.length > 0) {
+    const byPath = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+    for (const synthetic of payloadEndpoints) {
+      const existing = byPath.get(synthetic.path);
+      if (!existing) {
+        byPath.set(synthetic.path, synthetic);
+        endpoints.push(synthetic);
+        continue;
+      }
+      for (const method of synthetic.methods) {
+        if (existing.methods.includes(method)) continue;
+        existing.methods.push(method);
+        const synMeta = synthetic.methodsMetadata?.[method];
+        if (synMeta) {
+          existing.methodsMetadata ??= {};
+          existing.methodsMetadata[method] = synMeta;
+        }
+      }
+    }
   }
 
   return endpoints.sort((a, b) => a.path.localeCompare(b.path));
