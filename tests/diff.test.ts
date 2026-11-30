@@ -290,3 +290,20 @@ test('CLI routier diff supports --base/--head, --format markdown/json, --fail-on
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test('diffOpenAPI detects per-operation GraphQL auth changes as breaking when auth becomes required', () => {
+  const diffOpenAPI = (publicApi as any).diffOpenAPI;
+  const baseScan = makeBaseScan();
+  const headScan = makeBaseScan();
+  headScan.graphqlOperations[0].auth = { type: 'bearer' };
+
+  const diff = diffOpenAPI(
+    publicApi.generateOpenAPI(baseScan, { baseUrl: '{{baseUrl}}' }),
+    publicApi.generateOpenAPI(headScan, { baseUrl: '{{baseUrl}}' }),
+  );
+  assert.equal(diff.hasBreakingChanges, true);
+  assert.equal(
+    diff.changes.some((c: any) => c.kind === 'auth-changed' && c.severity === 'breaking' && c.target === 'query order'),
+    true,
+  );
+});

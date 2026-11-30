@@ -222,7 +222,12 @@ function graphqlToItem(operation: GraphQLOperation, baseUrl: string, graphqlPath
     name: operation.name,
     request: {
       method: 'POST',
-      header: graphqlHeaders(graphqlPath, 'postman').map((header) => ({ key: header.name, value: header.value, type: 'text' as const })),
+      header: graphqlHeaders(graphqlPath, 'postman', operation.auth).map((header) => ({
+        key: header.name,
+        value: header.value,
+        type: 'text' as const,
+        ...(header.disabled ? { disabled: true } : {}),
+      })),
       body: {
         mode: 'raw',
         raw: JSON.stringify(operation.body, null, 2),

@@ -235,7 +235,11 @@ function graphqlToResource(operation: GraphQLOperation, parentId: string, genera
     name: operation.name,
     method: 'POST',
     url: `{{ _.baseUrl }}${graphqlPath.path}`,
-    headers: graphqlHeaders(graphqlPath, 'insomnia').map((header) => ({ name: header.name, value: header.value })),
+    headers: graphqlHeaders(graphqlPath, 'insomnia', operation.auth).map((header) => ({
+      name: header.name,
+      value: header.value,
+      ...(header.disabled ? { disabled: true } : {}),
+    })),
     body: {
       mimeType: 'application/json',
       text: JSON.stringify(operation.body, null, 2),

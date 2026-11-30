@@ -470,11 +470,21 @@ function diffResponses(target: string, baseOp: any, headOp: any, changes: ApiCha
 interface GraphQLSnapshot {
   path: string | null;
   pathItem: any | null;
-  operations: Map<string, { type: 'query' | 'mutation'; name: string; arguments: GraphQLArgument[] }>;
+  operations: Map<string, { type: 'query' | 'mutation'; name: string; arguments: GraphQLArgument[]; auth?: AuthRequirement }>;
+}
+
+function authStateFromRequirement(auth?: AuthRequirement): AuthState {
+  if (!auth) return { id: 'none', strict: false, label: 'none' };
+  if (auth.type === 'bearer') {
+    return auth.optional
+      ? { id: 'bearer:optional', strict: false, label: 'optional bearer' }
+      : { id: 'bearer', strict: true, label: 'bearer' };
+  }
+  return { id: `session:${auth.cookie}`, strict: true, label: `session (${auth.cookie})` };
 }
 
 function collectGraphQL(openapi: any): GraphQLSnapshot {
-  const operations = new Map<string, { type: 'query' | 'mutation'; name: string; arguments: GraphQLArgument[] }>();
+  const operations = new Map<string, { type: 'query' | 'mutation'; name: string; arguments: GraphQLArgument[]; auth?: AuthRequirement }>();
   let foundPath: string | null = null;
   let foundItem: any | null = null;
 
@@ -487,6 +497,7 @@ function collectGraphQL(openapi: any): GraphQLSnapshot {
         type: op.type,
         name: op.name,
         arguments: op.arguments ?? [],
+        ...(op.auth ? { auth: op.auth as AuthRequirement } : {}),
       });
     }
   }
@@ -518,6 +529,13 @@ function diffGraphQL(baseOpenAPI: any, headOpenAPI: any, changes: ApiChange[]) {
       });
       continue;
     }
+
+    diffAuth(
+      target,
+      authStateFromRequirement(baseOp.auth),
+      authStateFromRequirement(headOp.auth),
+      changes,
+    );
 
     const baseArgs = new Map(baseOp.arguments.map((arg) => [arg.name, arg]));
     const headArgs = new Map(headOp.arguments.map((arg) => [arg.name, arg]));

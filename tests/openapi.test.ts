@@ -149,3 +149,17 @@ test('DELETE request bodies are inferred and exported to OpenAPI, Postman and In
     assert.ok(req?.body?.text?.includes('reason'), `${fw}: Insomnia DELETE body`);
   }
 });
+
+test('generateOpenAPI and parseOpenAPI preserve per-operation GraphQL auth and register securitySchemes', async () => {
+  const result = await scanProject({ cwd: path.resolve('tests/fixtures/graphql-auth') });
+  const openapi: any = generateOpenAPI(result, { baseUrl: 'http://localhost:3000' });
+
+  assert.ok(openapi.components?.securitySchemes?.sessionAuth);
+  assert.ok(openapi.components?.securitySchemes?.bearerAuth);
+
+  const restored = parseOpenAPI(openapi);
+  const byName = new Map(restored.graphqlOperations.map((op) => [op.name, op]));
+  assert.equal(byName.get('publicHealth')?.auth, undefined);
+  assert.deepEqual(byName.get('getItem')?.auth, { type: 'session', cookie: 'better-auth.session_token' });
+  assert.deepEqual(byName.get('deleteItem')?.auth, { type: 'bearer' });
+});

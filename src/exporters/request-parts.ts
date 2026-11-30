@@ -1,4 +1,4 @@
-import type { JsonSchema, MethodMetadata, ScanResult } from '../types.js';
+import type { AuthRequirement, JsonSchema, MethodMetadata, ScanResult } from '../types.js';
 import { exampleFromSchema } from '../parsers/shared/examples.js';
 import { authOf } from '../generators/openapi.js';
 
@@ -26,10 +26,13 @@ export function graphqlTargetOf(scan: ScanResult, path: string): GraphqlTarget {
   return { path, meta: endpoint?.methodsMetadata?.POST };
 }
 
-/** Headers de una operación GraphQL: auth del endpoint + Content-Type JSON. */
-export function graphqlHeaders(target: GraphqlTarget, style: VariableStyle): HeaderPart[] {
+/** Headers de una operación GraphQL: auth propia o del endpoint + Content-Type JSON. */
+export function graphqlHeaders(target: GraphqlTarget, style: VariableStyle, operationAuth?: AuthRequirement): HeaderPart[] {
+  const effectiveMeta: MethodMetadata | undefined = operationAuth
+    ? { ...target.meta, auth: operationAuth }
+    : target.meta;
   return [
-    ...requestHeaders(target.meta, style).filter((header) => header.name !== 'Content-Type'),
+    ...requestHeaders(effectiveMeta, style).filter((header) => header.name !== 'Content-Type'),
     { name: 'Content-Type', value: 'application/json' },
   ];
 }
@@ -78,6 +81,10 @@ export function variablesUsed(scan: ScanResult, style: VariableStyle): string[] 
         if (header.toLowerCase() !== 'authorization') keys.add(variableName(header, style));
       }
     }
+  }
+  for (const operation of scan.graphqlOperations) {
+    if (operation.auth?.type === 'bearer') keys.add('token');
+    if (operation.auth?.type === 'session') keys.add('session');
   }
   return [...keys].sort();
 }

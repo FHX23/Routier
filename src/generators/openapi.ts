@@ -199,6 +199,10 @@ function buildOperationResponses(meta: MethodMetadata | undefined, requiresAuth:
 
 function buildGraphQLPathItem(operations: GraphQLOperation[], endpoint: Endpoint | undefined, security: SecurityRegistry) {
   const requirement = security.requirement(endpoint?.methodsMetadata?.POST?.auth);
+  // Registrar también los securitySchemes usados por operaciones individuales.
+  for (const operation of operations) {
+    if (operation.auth) security.requirement(operation.auth);
+  }
   const examples = Object.fromEntries(
     operations.map((operation) => [
       `${operation.type}_${operation.name}`,
@@ -242,6 +246,7 @@ function buildGraphQLPathItem(operations: GraphQLOperation[], endpoint: Endpoint
         query: operation.body.query,
         variables: operation.body.variables,
         sourceFile: operation.sourceFile,
+        ...(operation.auth ? { auth: operation.auth } : {}),
       })),
     },
     // GraphQL sobre GET (queries con ?query=...), si el handler lo exporta.
@@ -409,6 +414,7 @@ export function parseOpenAPI(openapi: any): ScanResult {
           variables: operation.variables ?? {},
           body: { query: operation.query, variables: operation.variables ?? {} },
           sourceFile: operation.sourceFile ?? '',
+          ...(operation.auth ? { auth: operation.auth as AuthRequirement } : {}),
         });
       }
       const auth = authFromSecurity(pathItem.post?.security, openapi.components?.securitySchemes ?? {});

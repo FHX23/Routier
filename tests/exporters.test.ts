@@ -160,3 +160,79 @@ test('writeExports falls back to subproject package.json for OpenAPI info when m
     await rm(outDir, { recursive: true, force: true });
   }
 });
+
+test('exporters emit auth headers only on protected GraphQL operations and preserve disabled optional auth', () => {
+  const gqlAuthScan: ScanResult = {
+    endpoints: [
+      {
+        path: '/api/graphql',
+        methods: ['POST'],
+        fileType: 'graphql',
+        sourceFile: 'app/api/graphql/route.ts',
+        router: 'app',
+      },
+    ],
+    graphqlOperations: [
+      {
+        type: 'query',
+        name: 'publicPing',
+        arguments: [],
+        variables: {},
+        body: { query: 'query publicPing { publicPing }', variables: {} },
+        sourceFile: 'schema.graphql',
+      },
+      {
+        type: 'query',
+        name: 'getSecret',
+        arguments: [],
+        variables: {},
+        body: { query: 'query getSecret { getSecret }', variables: {} },
+        sourceFile: 'schema.graphql',
+        auth: { type: 'session', cookie: 'better-auth.session_token' },
+      },
+      {
+        type: 'mutation',
+        name: 'optionalOp',
+        arguments: [],
+        variables: {},
+        body: { query: 'mutation optionalOp { optionalOp }', variables: {} },
+        sourceFile: 'schema.graphql',
+        auth: { type: 'bearer', optional: true },
+      },
+    ],
+    warnings: [],
+  };
+
+  const doc = generateOpenAPI(gqlAuthScan, { baseUrl: '{{baseUrl}}' });
+  const postman = generatePostmanCollection(doc, { baseUrl: '{{baseUrl}}', groupBy: 'none' });
+  assert.deepEqual(postman.variable.map((v) => v.key), ['baseUrl', 'session', 'token']);
+
+  const pmByName = new Map((postman.item as any[]).map((item) => [item.name, item]));
+  assert.equal(pmByName.get('publicPing').request.header.some((h: any) => h.key === 'Cookie' || h.key === 'Authorization'), false);
+  assert.deepEqual(pmByName.get('getSecret').request.header.find((h: any) => h.key === 'Cookie'), {
+    key: 'Cookie',
+    value: 'better-auth.session_token={{session}}',
+    type: 'text',
+  });
+  assert.deepEqual(pmByName.get('optionalOp').request.header.find((h: any) => h.key === 'Authorization'), {
+    key: 'Authorization',
+    value: 'Bearer {{token}}',
+    type: 'text',
+    disabled: true,
+  });
+
+  const insomnia = generateInsomniaExport(doc, { baseUrl: '{{baseUrl}}', groupBy: 'none' });
+  const env = (insomnia.resources as any[]).find((r) => r._type === 'environment');
+  assert.deepEqual(Object.keys(env.data).sort(), ['baseUrl', 'session', 'token']);
+  const insByName = new Map((insomnia.resources as any[]).filter((r) => r._type === 'request').map((r) => [r.name, r]));
+  assert.equal(insByName.get('publicPing').headers.some((h: any) => h.name === 'Cookie' || h.name === 'Authorization'), false);
+  assert.deepEqual(insByName.get('getSecret').headers.find((h: any) => h.name === 'Cookie'), {
+    name: 'Cookie',
+    value: 'better-auth.session_token={{ _.session }}',
+  });
+  assert.deepEqual(insByName.get('optionalOp').headers.find((h: any) => h.name === 'Authorization'), {
+    name: 'Authorization',
+    value: 'Bearer {{ _.token }}',
+    disabled: true,
+  });
+});

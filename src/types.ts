@@ -91,6 +91,8 @@ export interface GraphQLOperation {
     variables: Record<string, unknown>;
   };
   sourceFile: string;
+  /** Autenticación específica de la operación inferida desde su resolver (HOF o guard en contexto). */
+  auth?: AuthRequirement;
 }
 
 export interface ScanResult {
