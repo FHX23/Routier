@@ -16,7 +16,6 @@ const SESSION_PATTERNS: [RegExp, SessionLibrary][] = [
   [/\bauth\s*\.\s*api\s*\.\s*getSession\s*\(/, 'better-auth'],
   [/\bgetSessionCookie\s*\(/, 'better-auth'],
   [/\bgetServerSession\s*\(/, 'next-auth'],
-  [/\bgetToken\s*\(\s*\{\s*req/, 'next-auth'],
   [/\bcurrentUser\s*\(\s*\)/, 'clerk'],
   [/\bsupabase\s*\.\s*auth\s*\.\s*(?:getUser|getSession)\s*\(/, 'supabase'],
   [/\bvalidateRequest\s*\(\s*\)/, 'lucia'],
@@ -129,6 +128,18 @@ export class AuthDetector {
   private directLibrary(code: string, imports: ReturnType<typeof parseImports>): SessionLibrary | null {
     for (const [pattern, library] of SESSION_PATTERNS) {
       if (pattern.test(code)) return library;
+    }
+    if (/\bgetToken\s*\(\s*\{\s*req/.test(code)) {
+      const tokenDecl = /(?:const|let|var)\s+([\w$]+)\s*=\s*await\s+getToken\s*\(/.exec(code);
+      if (tokenDecl) {
+        const name = tokenDecl[1].replace(/\$/g, '\\$');
+        const hasNegativeGuard = new RegExp(`!\\s*${name}\\b|\\b${name}\\s*={2,3}\\s*(?:null|undefined)\\b|\\b40[13]\\b|unauthorized`, 'i').test(code);
+        const hasPositiveRedirect = new RegExp(`if\\s*\\([^)]*\\b${name}\\b[^)]*\\)[\\s\\S]{0,160}\\bredirect\\b`).test(code);
+        // En rutas como `/api/auth/guest`, `if (token) redirect(...)` deja pasar a usuarios sin sesión.
+        if (!(!hasNegativeGuard && hasPositiveRedirect)) return 'next-auth';
+      } else {
+        return 'next-auth';
+      }
     }
     // Supabase SSR / client.auth.getUser(): `createServerClient` de `@supabase/ssr` o `*.auth.getUser()`.
     if ([...imports.values()].some((imp) => imp.specifier.startsWith('@supabase/')) && /\b(?:createServerClient|\.auth\.(?:getUser|getSession))\s*\(/.test(code)) {
@@ -336,6 +347,8 @@ export class AuthDetector {
     const candidates = ['middleware', 'proxy'].flatMap((name) =>
       ['', 'src'].flatMap((dir) => ['ts', 'js', 'mjs'].map((ext) => path.join(this.cwd, dir, `${name}.${ext}`))),
     );
+    const rewrites = await readNextApiRewrites(this.cwd, this.loader);
+
     for (const file of candidates) {
       const code = await this.loader.load(file);
       if (!code) continue;
@@ -352,26 +365,54 @@ export class AuthDetector {
         : ['/:path*'];
       const regexes = matchers.map(matcherToRegex).filter((regex): regex is RegExp => regex !== null);
 
-      // Rutas públicas: literales '/api/...' fuera de `matcher` (listas de excepciones con prefijo o globs `*`/`**`).
+      // Rutas públicas: literales de ruta fuera de `matcher` (prefijos o globs `*`/`**`).
+      // Ignoramos `/`, `/api`, `/api/`, `/_next*` y URLs completas.
       const codeWithoutMatcher = matcherBlock ? code.replace(matcherBlock[0], '') : code;
-      const publicMatchers = [...codeWithoutMatcher.matchAll(/(['"`])(\/api\/[^'"`\s]+)\1/g)].map((m) => {
-        const pattern = m[2];
-        if (!pattern.includes('*')) return (route: string) => route.startsWith(pattern);
-        const regexSource = pattern
-          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-          .replace(/\*\*/g, '.*')
-          .replace(/\*/g, '[^/]+');
-        const regex = new RegExp(`^${regexSource}$`);
-        return (route: string) => regex.test(route);
-      });
+      const publicMatchers = [...codeWithoutMatcher.matchAll(/(['"`])(\/[a-zA-Z0-9._:/-]*(?:\*+[^'"`\s]*)?)\1/g)]
+        .map((m) => m[2])
+        .filter((pattern) => pattern !== '/' && pattern !== '/api' && pattern !== '/api/' && !pattern.startsWith('/_next') && !pattern.includes('//'))
+        .map(compileMiddlewareGlob);
 
       return (route: string) => {
         if (!regexes.some((regex) => regex.test(route))) return false;
-        return !publicMatchers.some((matches) => matches(route));
+        if (publicMatchers.some((matches) => matches(route))) return false;
+        const rewriteSources = rewrites.get(route) ?? [];
+        return !rewriteSources.some((source) => publicMatchers.some((matches) => matches(source)));
       };
     }
     return null;
   }
+}
+
+function compileMiddlewareGlob(pattern: string): (route: string) => boolean {
+  if (!pattern.includes('*')) return (route: string) => route.startsWith(pattern);
+  const regexSource = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    // Un solo paso para no reescribir el `*` de `.*` generado por `**`.
+    .replace(/\*\*|\*/g, (token) => (token === '**' ? '.*' : '[^/]+'));
+  const regex = new RegExp(`^${regexSource}$`);
+  return (route: string) => regex.test(route);
+}
+
+/** Lee `rewrites()` estáticos de `next.config.*` que exponen destinos `/api/...` bajo otra ruta pública. */
+async function readNextApiRewrites(cwd: string, loader: SourceLoader): Promise<Map<string, string[]>> {
+  const byDest = new Map<string, string[]>();
+  for (const ext of ['js', 'mjs', 'ts', 'cjs', 'mts']) {
+    const code = await loader.load(path.join(cwd, `next.config.${ext}`));
+    if (!code || !/\brewrites\b/.test(code)) continue;
+    for (const match of code.matchAll(/\{[^{}]*\bsource\s*:\s*(['"`])(\/[^'"`\s]+)\1[^{}]*\bdestination\s*:\s*(['"`])(\/api\/[^'"`\s]+)\3[^{}]*\}/g)) {
+      const source = match[2];
+      const dest = match[4];
+      byDest.set(dest, [...(byDest.get(dest) ?? []), source]);
+    }
+    for (const match of code.matchAll(/\{[^{}]*\bdestination\s*:\s*(['"`])(\/api\/[^'"`\s]+)\1[^{}]*\bsource\s*:\s*(['"`])(\/[^'"`\s]+)\3[^{}]*\}/g)) {
+      const dest = match[2];
+      const source = match[4];
+      byDest.set(dest, [...(byDest.get(dest) ?? []), source]);
+    }
+    break;
+  }
+  return byDest;
 }
 
 /** Convierte un matcher de Next.js (sintaxis path-to-regexp con grupos regex) en una RegExp. */

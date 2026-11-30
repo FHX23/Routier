@@ -303,8 +303,8 @@ async function collect(code: string, roots: Root[], tree: FieldNode, ctx: FlowCo
       if (schema) setSchema(here, schema, 'type');
     }
 
-    // Destructuring: const { a, b: c, d = 1 } = expr
-    for (const match of code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*(?::\\s*([^=]+?))?\\s*=\\s*\\(?\\s*${expr}${END}`, 'g'))) {
+    // Destructuring: const { a, b: c, d = 1 } = expr (con posible fallback `?? {}` o `|| {}`)
+    for (const match of code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*(?::\\s*([^=]+?))?\\s*=\\s*\\(?\\s*${expr}(?:\\s*(?:\\?\\?|\\|\\|)\\s*\\{\\s*\\})?${END}`, 'g'))) {
       for (const part of splitTopLevel(match[1])) {
         const [binding, defaultText] = part.split('=').map((s) => s.trim());
         const field = binding.split(':')[0].trim().replace(/^\.\.\./, '');

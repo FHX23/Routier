@@ -1,13 +1,14 @@
 import fg from 'fast-glob';
 import path from 'node:path';
 import type { Endpoint, HttpMethod, MethodMetadata } from '../../types.js';
-import { findFunction, findFunctionBody, findMatching, resolveExportedLocal } from '../shared/code.js';
+import { findFunction, findFunctionBody, findMatching, parseImports, resolveExportedLocal } from '../shared/code.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
 import { inferFetchResponses, inferNodeResponses } from '../shared/response.js';
 import { SourceLoader } from '../shared/source.js';
 import { AuthDetector } from '../shared/auth.js';
 import { destructuredRequestAliases, inferFetchBody, inferNodeBody, inferTrackedQueryInfo, type Root } from '../shared/flow.js';
 import { applyBody, applyQuerySchema } from '../shared/metadata.js';
+import { scanNextMiddlewareEndpoints } from './middleware.js';
 import { scanPayloadRoutes } from './payload.js';
 
 interface NextScanOptions {
@@ -114,6 +115,11 @@ export function detectPagesRouterMethods(code: string): HttpMethod[] {
       }
     }
   }
+  if (methods.length === 0) {
+    // Handlers exportados con nombre de verbo HTTP (`export default async function POST(...)`).
+    const namedDefault = /export\s+default\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/.exec(code);
+    if (namedDefault) methods.push(namedDefault[1] as HttpMethod);
+  }
   return methods.length > 0 ? methods : ['GET', 'POST'];
 }
 
@@ -127,7 +133,7 @@ export function isAstroApiRoute(code: string): boolean {
   return hasNamedExports && !hasDefaultExport;
 }
 
-function skipStatementOrBlock(code: string, start: number): { body: string; end: number } | null {
+export function skipStatementOrBlock(code: string, start: number): { body: string; end: number } | null {
   let i = start;
   while (i < code.length && /\s/.test(code[i])) i++;
   if (code[i] === '{') {
@@ -388,6 +394,89 @@ async function inferMetadata(handlerBody: string, method: HttpMethod, ctx: Infer
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
+function defaultPagesHandlerBody(code: string): { body: string; wrapperPrefix?: string } | null {
+  const inlineFn = /export\s+default\s+(?:async\s+)?function(?:\s+[\w$]+)?\s*\([^)]*\)(?:\s*:\s*[^={]+)?\s*\{/.exec(code);
+  if (inlineFn) {
+    const open = inlineFn.index + inlineFn[0].length - 1;
+    const close = findMatching(code, open);
+    if (close !== -1) return { body: code.slice(open + 1, close) };
+  }
+  const exportedLocal = resolveExportedLocal(code, 'default');
+  if (exportedLocal) {
+    const body = findFunctionBody(code, exportedLocal);
+    if (body) return { body };
+  }
+  const wrapped = /export\s+default\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)/.exec(code);
+  if (wrapped) {
+    const body = findFunctionBody(code, wrapped[2]);
+    if (body) return { body, wrapperPrefix: `${wrapped[1]}(${wrapped[2]})` };
+  }
+  return null;
+}
+
+function expandCalledLocalHelpers(code: string, entryBody: string, depth = 0, seen = new Set<string>()): string {
+  if (depth > 2) return entryBody;
+  let out = entryBody;
+  for (const match of entryBody.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const name = match[1];
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const helperBody = findFunctionBody(code, name);
+    if (!helperBody) continue;
+    out += '\n' + expandCalledLocalHelpers(code, helperBody, depth + 1, seen);
+  }
+  return out;
+}
+
+/** Aísla el handler por defecto y solo las funciones auxiliares invocadas en la rama del método objetivo. */
+function isolatePagesHandlerForMethod(code: string, target: HttpMethod): string {
+  const entry = defaultPagesHandlerBody(code);
+  if (!entry) return pagesHandlerSliceForMethod(code, target);
+  const sliced = pagesHandlerSliceForMethod(entry.body, target);
+  const expanded = expandCalledLocalHelpers(code, sliced);
+  return entry.wrapperPrefix ? `${entry.wrapperPrefix}\n${expanded}` : expanded;
+}
+
+/** Resuelve proxies finos de Pages Router (`return otherHandler(req, res)`) en 1 salto hacia el módulo real. */
+async function resolveDelegatedPagesTarget(
+  code: string,
+  fileAbs: string,
+  loader: SourceLoader,
+): Promise<{ filePath: string; code: string }> {
+  if (/\.method\b|\bcase\s+['"`][A-Z]+['"`]\s*:/.test(code)) return { filePath: fileAbs, code };
+  const entry = defaultPagesHandlerBody(code);
+  if (!entry) return { filePath: fileAbs, code };
+  const delegate = /^\s*return\s+(?:await\s+)?([\w$]+)\s*\(\s*[\w$]+(?:\s+as\s+[^,]+)?\s*,\s*[\w$]+(?:\s+as\s+[^)]+)?\s*\)\s*;?\s*$/.exec(entry.body);
+  if (!delegate) return { filePath: fileAbs, code };
+  const binding = parseImports(code).get(delegate[1]);
+  if (!binding) return { filePath: fileAbs, code };
+  const target = loader.resolve(fileAbs, binding.specifier);
+  const targetCode = target ? await loader.load(target) : null;
+  return target && targetCode ? { filePath: target, code: targetCode } : { filePath: fileAbs, code };
+}
+
+function mergeSyntheticEndpoints(endpoints: Endpoint[], syntheticList: Endpoint[]) {
+  if (syntheticList.length === 0) return;
+  const byPath = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+  for (const synthetic of syntheticList) {
+    const existing = byPath.get(synthetic.path);
+    if (!existing) {
+      byPath.set(synthetic.path, synthetic);
+      endpoints.push(synthetic);
+      continue;
+    }
+    for (const method of synthetic.methods) {
+      if (existing.methods.includes(method)) continue;
+      existing.methods.push(method);
+      const synMeta = synthetic.methodsMetadata?.[method];
+      if (synMeta) {
+        existing.methodsMetadata ??= {};
+        existing.methodsMetadata[method] = synMeta;
+      }
+    }
+  }
+}
+
 export async function scanNextRoutes(options: NextScanOptions = {}): Promise<Endpoint[]> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const ignore = [...DEFAULT_IGNORE, ...(options.exclude ?? [])];
@@ -452,56 +541,15 @@ export async function scanNextRoutes(options: NextScanOptions = {}): Promise<End
     const code = (await loader.load(absolute)) ?? '';
     if (isAstroApiRoute(code)) continue;
     const isGraphQL = isGraphQLPath(routePath);
-    const methods: HttpMethod[] = isGraphQL ? ['POST'] : detectPagesRouterMethods(code);
+    const resolvedTarget = isGraphQL ? { filePath: absolute, code } : await resolveDelegatedPagesTarget(code, absolute, loader);
+    const methods: HttpMethod[] = isGraphQL ? ['POST'] : detectPagesRouterMethods(resolvedTarget.code);
 
-function defaultPagesHandlerBody(code: string): { body: string; wrapperPrefix?: string } | null {
-  const inlineFn = /export\s+default\s+(?:async\s+)?function(?:\s+[\w$]+)?\s*\([^)]*\)(?:\s*:\s*[^={]+)?\s*\{/.exec(code);
-  if (inlineFn) {
-    const open = inlineFn.index + inlineFn[0].length - 1;
-    const close = findMatching(code, open);
-    if (close !== -1) return { body: code.slice(open + 1, close) };
-  }
-  const exportedLocal = resolveExportedLocal(code, 'default');
-  if (exportedLocal) {
-    const body = findFunctionBody(code, exportedLocal);
-    if (body) return { body };
-  }
-  const wrapped = /export\s+default\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)/.exec(code);
-  if (wrapped) {
-    const body = findFunctionBody(code, wrapped[2]);
-    if (body) return { body, wrapperPrefix: `${wrapped[1]}(${wrapped[2]})` };
-  }
-  return null;
-}
-
-function expandCalledLocalHelpers(code: string, entryBody: string, depth = 0, seen = new Set<string>()): string {
-  if (depth > 2) return entryBody;
-  let out = entryBody;
-  for (const match of entryBody.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
-    const name = match[1];
-    if (seen.has(name)) continue;
-    seen.add(name);
-    const helperBody = findFunctionBody(code, name);
-    if (!helperBody) continue;
-    out += '\n' + expandCalledLocalHelpers(code, helperBody, depth + 1, seen);
-  }
-  return out;
-}
-
-/** Aísla el handler por defecto y solo las funciones auxiliares invocadas en la rama del método objetivo. */
-function isolatePagesHandlerForMethod(code: string, target: HttpMethod): string {
-  const entry = defaultPagesHandlerBody(code);
-  if (!entry) return pagesHandlerSliceForMethod(code, target);
-  const sliced = pagesHandlerSliceForMethod(entry.body, target);
-  const expanded = expandCalledLocalHelpers(code, sliced);
-  return entry.wrapperPrefix ? `${entry.wrapperPrefix}\n${expanded}` : expanded;
-}
     // Pages Router expone un único handler: se recorta por método para aislar ramas `if`/`switch` sobre `req.method`.
     const methodsMetadata: Endpoint['methodsMetadata'] = {};
     if (!isGraphQL) {
       for (const method of methods) {
-        const sliced = isolatePagesHandlerForMethod(code, method);
-        const meta = await inferMetadata(sliced, method, { filePath: absolute, loader, auth, routePath, router: 'pages' });
+        const sliced = isolatePagesHandlerForMethod(resolvedTarget.code, method);
+        const meta = await inferMetadata(sliced, method, { filePath: resolvedTarget.filePath, loader, auth, routePath, router: 'pages' });
         if (meta) methodsMetadata[method] = meta;
       }
     }
@@ -516,28 +564,9 @@ function isolatePagesHandlerForMethod(code: string, target: HttpMethod): string 
     });
   }
 
-  // Mezclar rutas sintetizadas de Payload CMS sin sobrescribir handlers explícitos de App/Pages Router.
-  const payloadEndpoints = await scanPayloadRoutes(cwd, loader);
-  if (payloadEndpoints.length > 0) {
-    const byPath = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
-    for (const synthetic of payloadEndpoints) {
-      const existing = byPath.get(synthetic.path);
-      if (!existing) {
-        byPath.set(synthetic.path, synthetic);
-        endpoints.push(synthetic);
-        continue;
-      }
-      for (const method of synthetic.methods) {
-        if (existing.methods.includes(method)) continue;
-        existing.methods.push(method);
-        const synMeta = synthetic.methodsMetadata?.[method];
-        if (synMeta) {
-          existing.methodsMetadata ??= {};
-          existing.methodsMetadata[method] = synMeta;
-        }
-      }
-    }
-  }
+  // Mezclar endpoints directos de `middleware.*`/`proxy.*` y rutas de Payload CMS sin sobrescribir handlers explícitos.
+  mergeSyntheticEndpoints(endpoints, await scanNextMiddlewareEndpoints(cwd, loader, auth));
+  mergeSyntheticEndpoints(endpoints, await scanPayloadRoutes(cwd, loader));
 
   return endpoints.sort((a, b) => a.path.localeCompare(b.path));
 }

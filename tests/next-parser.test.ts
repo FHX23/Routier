@@ -118,3 +118,46 @@ test('scanNextRoutes isolates switch(method) helper calls, handles negative meth
   assert.deepEqual(card?.query?.sort(), ['theme', 'title']);
   assert.equal(card?.querySchema?.properties?.title?.type, 'string');
 });
+
+test('scanNextRoutes extracts direct proxy/middleware endpoints, fixes multi-segment ** globs, rewrite allowlists, inverse getToken checks, verb-named Pages defaults and 1-hop delegation', async () => {
+  const routes = await scanNextRoutes({ cwd: path.resolve('tests/fixtures/next-middleware-proxy') });
+  const byPath = new Map(routes.map((r) => [r.path, r]));
+
+  // Direct endpoints defined inside proxy.ts (pre-auth and post-auth), excluding error-only guards (/api/blocked)
+  assert.equal(byPath.has('/api/blocked'), false);
+  const ping = byPath.get('/ping');
+  assert.deepEqual(ping?.methods, ['GET']);
+  assert.equal(ping?.methodsMetadata?.GET?.auth, undefined);
+  assert.ok(ping?.methodsMetadata?.GET?.responses?.[200]);
+
+  const health = byPath.get('/api/health');
+  assert.deepEqual(health?.methods, ['GET']);
+  assert.equal(health?.methodsMetadata?.GET?.auth, undefined);
+  assert.equal(health?.methodsMetadata?.GET?.responses?.[200]?.schema?.properties?.ok?.type, 'boolean');
+
+  const internalStatus = byPath.get('/api/internal-status');
+  assert.deepEqual(internalStatus?.methods, ['GET']);
+  assert.equal(internalStatus?.methodsMetadata?.GET?.auth?.type, 'session');
+
+  // Inverse getToken check (if (token) redirect) + /api/auth allowlist -> no sessionAuth
+  assert.equal(byPath.get('/api/auth/guest')?.methodsMetadata?.GET?.auth, undefined);
+
+  // Multi-segment ** glob (/api/auth/**) -> no sessionAuth on nested /api/auth/sso/callback
+  assert.equal(byPath.get('/api/auth/sso/callback')?.methodsMetadata?.POST?.auth, undefined);
+
+  // Protected route not in allowlist inherits proxy session auth
+  assert.equal(byPath.get('/api/models')?.methodsMetadata?.GET?.auth?.type, 'session');
+
+  // next.config rewrites (/.well-known/cert.pem -> /api/well-known/cert.pem) inherit /.well-known/* allowlist
+  assert.equal(byPath.get('/api/well-known/cert.pem')?.methodsMetadata?.GET?.auth, undefined);
+
+  // 1-hop Pages Router handler delegation preserves target methods and body inference
+  const alias = byPath.get('/api/legacy/alias');
+  assert.deepEqual(alias?.methods, ['POST']);
+  assert.ok('token' in (alias?.methodsMetadata?.POST?.bodySchema?.properties ?? {}));
+
+  // Pages Router default function named POST infers POST only
+  const payment = byPath.get('/api/hooks/payment');
+  assert.deepEqual(payment?.methods, ['POST']);
+  assert.deepEqual(payment?.methodsMetadata?.POST?.headers, ['x-webhook-signature']);
+});
