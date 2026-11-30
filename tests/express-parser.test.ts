@@ -155,3 +155,19 @@ test('preserves session auth across subsequent bearer middleware, handles $-safe
   const cookieDollar = byRoute.get('/cookie-dollar')?.methodsMetadata?.GET;
   assert.deepEqual(cookieDollar?.auth, { type: 'session', cookie: 'sid_cookie' });
 });
+
+test('infers body schema from Mongoose model definitions when req.body is passed directly', async () => {
+  const { endpoints } = await scanExpressRoutes({ cwd: path.resolve('tests/fixtures/express-mongoose') });
+  const post = endpoints.find((endpoint) => endpoint.path === '/articles')?.methodsMetadata?.POST;
+  assert.ok(post?.bodySchema?.properties);
+  assert.equal(post.bodySchema.properties.title?.type, 'string');
+  assert.equal(post.bodySchema.properties.views?.type, 'number');
+  assert.deepEqual(post.bodySchema.properties.status?.enum, ['draft', 'published']);
+  assert.equal(post.bodySchema.properties.tags?.type, 'array');
+  assert.equal(post.bodySchema.properties.tags?.items?.type, 'string');
+  assert.equal(post.bodySchema.properties.published?.type, 'boolean');
+  assert.deepEqual(post.bodySchema.required, ['title']);
+
+  const put = endpoints.find((endpoint) => endpoint.path === '/articles/:id')?.methodsMetadata?.PUT;
+  assert.equal(put?.bodySchema?.properties?.title?.type, 'string');
+});

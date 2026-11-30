@@ -120,7 +120,7 @@ async function resolveCalleeFunction(
   return fn ? { ...fn, filePath: target } : null;
 }
 
-async function calleeReturnSchema(callee: string, handlerFile: string, loader: SourceLoader, handlerBody = ''): Promise<JsonSchema | null> {
+export async function calleeReturnSchema(callee: string, handlerFile: string, loader: SourceLoader, handlerBody = ''): Promise<JsonSchema | null> {
   const fn = await resolveCalleeFunction(callee, handlerFile, loader, handlerBody);
   const unwrapped = unwrapReturnType(fn?.returnType);
   return unwrapped && fn ? resolveTypedSchema(unwrapped, fn.filePath, loader) : null;

@@ -2,6 +2,7 @@ import type { BodyContentType, JsonSchema } from '../../types.js';
 import { findFunction, findMatching, objectLiteralProps, parseImports, parseLiteralValue, resolveExportedLocal, skipWhitespace, splitTopLevel, type FunctionInfo } from './code.js';
 import { readTypeExpression, typeTextToSchema } from './classes.js';
 import type { SourceLoader } from './source.js';
+import { inferMongooseBodySchema } from './mongoose.js';
 import { interpretSchema } from './schemas.js';
 import { resolveSchemaByName } from './zod.js';
 
@@ -577,8 +578,11 @@ export async function inferNodeBody(handlerBody: string, requestNames: string[],
     roots.push({ expr: alias, path: [] });
   }
   const tracked = await trackValue(handlerBody, roots, ctx);
-  if (!tracked) return null;
-  return { contentType: 'application/json', schema: tracked.schema, source: tracked.source };
+  if (tracked) return { contentType: 'application/json', schema: tracked.schema, source: tracked.source };
+
+  const mongooseSchema = await inferMongooseBodySchema(handlerBody, roots.map((r) => r.expr), ctx.filePath, ctx.loader);
+  if (mongooseSchema) return { contentType: 'application/json', schema: mongooseSchema, source: 'type' };
+  return null;
 }
 
 /** Campos y schema de query leídos a través de un valor rastreado (`req.query`, `@Query() q`). */

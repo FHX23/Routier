@@ -289,7 +289,7 @@ function parsePrismaEnums(schemaText: string): Map<string, string[]> {
   return enums;
 }
 
-async function loadPrismaEnums(loader: SourceLoader, fromFile: string): Promise<Map<string, string[]>> {
+export async function loadPrismaEnums(loader: SourceLoader, fromFile: string): Promise<Map<string, string[]>> {
   let byLoader = prismaEnumCache.get(loader);
   if (!byLoader) {
     byLoader = new Map();
@@ -771,6 +771,16 @@ export async function typeTextToSchema(typeText: string, ctx: TypeContext): Prom
     case 'unknown':
       return finish({});
   }
+  // Tipo indexado de array constante (`(typeof ALLOWED_STATUSES)[number]`)
+  const constArrayItem = /^\(\s*typeof\s+([\w$]+)\s*\)\s*\[\s*number\s*\]$/.exec(text);
+  if (constArrayItem) {
+    const values = await resolveLiteralList(constArrayItem[1], ctx.filePath, ctx.loader);
+    if (values && values.length > 0) {
+      const type = typeof values[0] === 'number' ? 'number' : typeof values[0] === 'boolean' ? 'boolean' : 'string';
+      return finish({ type, enum: values });
+    }
+  }
+
   // Enum de objeto constante (Prisma 7, patrones "as const"): (typeof X)[keyof typeof X]
   const constEnum = /^\(\s*typeof\s+([\w$]+)\s*\)\s*\[\s*keyof\s+typeof\s+\1\s*\]$/.exec(text);
   if (constEnum) {

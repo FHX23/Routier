@@ -1,6 +1,7 @@
 import type { JsonSchema, ResponseMetadata } from '../../types.js';
 import { findMatching, objectLiteralProps, parseImports, parseLiteralValue, parseStringLiteral, resolveExportedLocal, splitTopLevel } from './code.js';
 import type { SourceLoader } from './source.js';
+import { loadPrismaEnums } from './classes.js';
 import { interpretExpression, parseChain, readExpression, resolveNumericConstant, type Segment } from './zod.js';
 
 /**
@@ -241,8 +242,15 @@ async function extractEnumMemberMap(
   const binding = parseImports(code).get(enumName);
   if (!binding) return null;
   const target = loader.resolve(filePath, binding.specifier);
-  const targetCode = target ? await loader.load(target) : null;
-  if (!target || !targetCode) return null;
+  if (!target) {
+    // Enums importados desde `@prisma/client`: resolver desde `prisma/schema.prisma`.
+    const prismaEnums = await loadPrismaEnums(loader, filePath);
+    const key = binding.imported === 'default' || binding.imported === '*' ? enumName : binding.imported;
+    const values = prismaEnums.get(key);
+    return values ? Object.fromEntries(values.map((v) => [v, v])) : null;
+  }
+  const targetCode = await loader.load(target);
+  if (!targetCode) return null;
   const key = binding.imported === 'default' || binding.imported === '*' ? enumName : binding.imported;
   return extractEnumMemberMap(targetCode, key, target, loader, depth + 1, seen);
 }

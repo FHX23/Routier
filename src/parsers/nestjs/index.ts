@@ -16,7 +16,7 @@ import { isAuthMiddleware, normalizeRoutePath, routeParamsOf } from '../shared/h
 import { inferTrackedQuery, trackValue } from '../shared/flow.js';
 import { applyBody, applyQuerySchema } from '../shared/metadata.js';
 import { inferHeaders, inferQueryParams } from '../shared/request.js';
-import { unwrapReturnType } from '../shared/response.js';
+import { calleeReturnSchema, unwrapReturnType } from '../shared/response.js';
 import { interpretSchema } from '../shared/schemas.js';
 import { SourceLoader } from '../shared/source.js';
 import { inferZodBody, resolveSchemaByName } from '../shared/zod.js';
@@ -210,13 +210,14 @@ function versionFromDecorators(decorators: Decorator[], controllerArgs?: string)
 
 function requiresAuth(decorators: Decorator[], swaggerCounts = true): AuthRequirement | false | null {
   if (decorators.some((decorator) => PUBLIC_DECORATORS.has(decorator.name))) return false;
-  if (swaggerCounts && decorators.some((decorator) => decorator.name === 'ApiBearerAuth')) return { type: 'bearer' };
+  // Evaluar los guards reales antes que @ApiBearerAuth para preservar OptionalJwtAuthGuard.
   const guard = decorators.find((decorator) =>
     ['UseGuards', 'Auth', 'Authorized', 'Roles'].includes(decorator.name) && (decorator.name !== 'UseGuards' || AUTH_GUARD.test(decorator.args)));
   if (guard) {
     if (guard.name === 'UseGuards' && /optional/i.test(guard.args)) return { type: 'bearer', optional: true };
     return { type: 'bearer' };
   }
+  if (swaggerCounts && decorators.some((decorator) => decorator.name === 'ApiBearerAuth')) return { type: 'bearer' };
   return null;
 }
 
@@ -359,6 +360,19 @@ async function inferNestResponses(
     const resolved = (await typeTextToSchema(returnTarget, ctx)).schema;
     if (resolved.type || resolved.properties || resolved.enum || resolved.anyOf) {
       responses[defaultSuccess] = { ...responses[defaultSuccess], schema: resolved };
+    }
+  } else if (!returnTarget && defaultSuccess !== 204 && !responses[defaultSuccess]?.schema && member.body) {
+    // Si el controlador omite el tipo de retorno pero delega directamente a un servicio tipado (`return this.service.fn()`).
+    const directReturn = /\breturn\s+(?:await\s+)?((?:this\s*\.\s*)?[\w$]+(?:\s*\.\s*[\w$]+)*)\s*\(/.exec(member.body);
+    const varReturn = !directReturn
+      ? /(?:const|let)\s+([\w$]+)\s*=\s*(?:await\s+)?((?:this\s*\.\s*)?[\w$]+(?:\s*\.\s*[\w$]+)*)\s*\([^)]*\)[\s\S]*?\breturn\s+\1\b/.exec(member.body)
+      : null;
+    const callee = directReturn?.[1]?.replace(/\s+/g, '') ?? varReturn?.[2]?.replace(/\s+/g, '');
+    if (callee) {
+      const resolved = await calleeReturnSchema(callee, filePath, loader, member.body);
+      if (resolved) {
+        responses[defaultSuccess] = { ...responses[defaultSuccess], schema: resolved };
+      }
     }
   }
 

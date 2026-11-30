@@ -133,3 +133,21 @@ test('reconciles date-only @ApiProperty examples with @IsDateString() to format 
   assert.equal(exampleBody.endDate, '2024-06-15');
   assert.equal(exampleBody.publishedAt, '2024-05-20T10:30:00Z');
 });
+
+test('resolves OptionalJwtAuthGuard with ApiBearerAuth, Prisma const-array enums, and service return types', async () => {
+  const { endpoints } = await scanNestRoutes({ cwd: path.resolve('tests/fixtures/nest-residuals') });
+  const byRoute = new Map(endpoints.map((e) => [e.path, e]));
+
+  const list = byRoute.get('/items')?.methodsMetadata?.GET;
+  assert.equal(list?.responses?.[200]?.schema?.properties?.total?.type, 'number');
+  assert.equal(list?.responses?.[200]?.schema?.properties?.items?.type, 'array');
+  assert.equal(list?.responses?.[200]?.schema?.properties?.items?.items?.properties?.title?.type, 'string');
+
+  const detail = byRoute.get('/items/:id')?.methodsMetadata?.GET;
+  assert.deepEqual(detail?.auth, { type: 'bearer', optional: true });
+  assert.equal(detail?.responses?.[200]?.schema?.properties?.count?.type, 'number');
+
+  const patchState = byRoute.get('/items/:id/state')?.methodsMetadata?.PATCH;
+  assert.deepEqual(patchState?.bodySchema?.properties?.state?.enum, ['DRAFT', 'ACTIVE']);
+  assert.equal(patchState?.bodySchema?.properties?.state?.type, 'string');
+});
