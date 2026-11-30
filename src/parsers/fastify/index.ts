@@ -40,7 +40,8 @@ interface Registration {
   path: string;
   handlers: string[];
   schema?: string;
-  auth: boolean;
+  auth?: AuthRequirement;
+  fileType?: 'rest' | 'graphql';
 }
 
 interface PluginRegister {
@@ -78,11 +79,31 @@ interface FileInfo {
 
 const HOOK_KEYS = ['onRequest', 'preHandler', 'preValidation', 'preParsing'];
 
-function hookRequiresAuth(props: Map<string, string>): boolean {
-  return HOOK_KEYS.some((key) => {
+function hookAuth(props: Map<string, string>): AuthRequirement | undefined {
+  let optionalFound = false;
+  for (const key of HOOK_KEYS) {
     const value = props.get(key);
-    return value !== undefined && isAuthMiddleware(value);
-  });
+    if (value === undefined || !isAuthMiddleware(value)) continue;
+    if (/optional/i.test(value)) {
+      optionalFound = true;
+    } else {
+      return { type: 'bearer' };
+    }
+  }
+  return optionalFound ? { type: 'bearer', optional: true } : undefined;
+}
+
+/** Acepta literales `'...'` y concatenaciones con prefijo de plugin (`options.prefix + 'users'`). */
+function parseFastifyRoutePath(expr: string | undefined): string | null {
+  if (!expr) return null;
+  const direct = parseStringLiteral(expr);
+  if (direct !== null) return direct;
+  const trimmed = expr.trim();
+  const concat = /^(?:[\w$]+\s*\.\s*)?prefix\s*\+\s*(['"`])((?:\\.|(?!\1).)*)\1$/.exec(trimmed);
+  if (concat) return `/${concat[2].replace(/^\/+/, '')}`;
+  const template = /^`\$\{\s*(?:[\w$]+\s*\.\s*)?prefix\s*\}([^`$]+)`$/.exec(trimmed);
+  if (template) return `/${template[1].replace(/^\/+/, '')}`;
+  return null;
 }
 
 function methodsFrom(value: string | undefined): HttpMethod[] {
@@ -130,12 +151,12 @@ async function analyseFile(
 
     if (verb === 'route') {
       const props = objectLiteralProps(args[0] ?? '');
-      const url = parseStringLiteral(props.get('url') ?? props.get('path') ?? '');
+      const url = parseFastifyRoutePath(props.get('url') ?? props.get('path'));
       const methods = methodsFrom(props.get('method'));
       const handler = props.get('handler');
       if (url === null || methods.length === 0 || !handler) continue;
       const hooks = HOOK_KEYS.map((key) => props.get(key)).filter((value): value is string => Boolean(value));
-      info.registrations.push({ position, methods, path: url, handlers: [...hooks, handler], schema: props.get('schema'), auth: hookRequiresAuth(props) });
+      info.registrations.push({ position, methods, path: url, handlers: [...hooks, handler], schema: props.get('schema'), auth: hookAuth(props) });
       continue;
     }
 
@@ -157,6 +178,17 @@ async function analyseFile(
         register.targets.push(...loaded.targets);
         directoryHooks.push(...loaded.hooks);
         register.prefix = '';
+      } else if (binding?.specifier === 'mercurius' || pluginArg === 'mercurius') {
+        const gqlPath = parseStringLiteral(opts.get('path') ?? '') ?? '/graphql';
+        info.registrations.push({ position, methods: ['POST'], path: gqlPath, handlers: ['async () => ({})'], fileType: 'graphql' });
+      } else if (binding?.specifier === '@fastify/under-pressure' || binding?.specifier === 'fastify-under-pressure' || opts.has('exposeStatusRoute')) {
+        const expose = opts.get('exposeStatusRoute')?.trim();
+        if (expose === 'true') {
+          info.registrations.push({ position, methods: ['GET'], path: '/status', handlers: ['async () => ({ status: "ok" })'] });
+        } else if (expose?.startsWith('{')) {
+          const statusPath = parseStringLiteral(objectLiteralProps(expose).get('url') ?? '') ?? '/status';
+          info.registrations.push({ position, methods: ['GET'], path: statusPath, handlers: ['async () => ({ status: "ok" })'] });
+        }
       } else if (/^(async\b|function\b|\()/.test(pluginArg)) {
         const argStart = code.indexOf(pluginArg, open);
         register.range = { start: argStart, end: argStart + pluginArg.length };
@@ -175,7 +207,7 @@ async function analyseFile(
 
     // fastify.get('/x', [opts,] handler)
     if (args.length < 2) continue;
-    const routePath = parseStringLiteral(args[0]);
+    const routePath = parseFastifyRoutePath(args[0]);
     if (routePath === null || !(routePath.startsWith('/') || routePath === '')) continue;
     const props = args.length >= 3 ? objectLiteralProps(args[1]) : new Map<string, string>();
     const hooks = HOOK_KEYS.map((key) => props.get(key)).filter((value): value is string => Boolean(value));
@@ -189,7 +221,7 @@ async function analyseFile(
       path: routePath,
       handlers: [...hooks, finalHandler],
       schema: props.get('schema') ?? handlerProps.get('schema'),
-      auth: hookRequiresAuth(props) || hookRequiresAuth(handlerProps),
+      auth: hookAuth(props) ?? hookAuth(handlerProps),
     });
   }
 
@@ -210,6 +242,7 @@ async function autoloadTargets(opts: Map<string, string>, absolute: string, cwd:
   if (literals.length === 0) return { targets: [], hooks: [] };
   const dir = path.resolve(path.dirname(absolute), ...literals);
   const routeParams = opts.get('routeParams') === 'true';
+  const useDirPrefix = opts.get('dirNameRoutePrefix')?.trim() !== 'false';
 
   const autoHooks = opts.get('autoHooks') === 'true';
   const cascade = opts.get('cascadeHooks') === 'true';
@@ -221,6 +254,7 @@ async function autoloadTargets(opts: Map<string, string>, absolute: string, cwd:
     ? files.filter(isHooks).map((file) => ({ file: relative(file), dir: path.posix.dirname(relative(file)), cascade }))
     : [];
   const targets = files.filter((file) => !(autoHooks && isHooks(file))).map((file) => {
+    if (!useDirPrefix) return { file: relative(file), prefix: normalizeRoutePath(prefix) };
     const folders = path.posix.dirname(file).split('/').filter((segment) => segment && segment !== '.');
     const segments = folders.map((segment) => (routeParams && segment.startsWith('_') ? `:${segment.slice(1)}` : segment));
     return { file: relative(file), prefix: normalizeRoutePath(prefix, ...segments) };
@@ -291,6 +325,25 @@ export async function scanFastifyRoutes(options: AdapterOptions): Promise<Adapte
     if (info.authScopes.length > 0) hookScopes.set(file, info.authScopes);
   }
 
+  // Plugins registrados por `@fastify/autoload` o `.register()` pueden nombrar la instancia `server`/`app`
+  // sin mencionar `fastify` en el submódulo: analizamos los destinos alcanzados por esos registros.
+  const queue = [...files.values()].flatMap((info) => info.registers.flatMap((register) => register.targets.map((target) => target.file)));
+  const visitedTargets = new Set<string>(files.keys());
+  while (queue.length > 0) {
+    const targetFile = queue.shift()!;
+    if (visitedTargets.has(targetFile)) continue;
+    visitedTargets.add(targetFile);
+    const absolute = path.join(cwd, targetFile);
+    const code = await loader.load(absolute);
+    if (!code) continue;
+    const info = await analyseFile(targetFile, absolute, code, loader, cwd, sessionCookie, directoryHooks);
+    if (info.registrations.length > 0 || info.registers.length > 0) files.set(targetFile, info);
+    if (info.authScopes.length > 0) hookScopes.set(targetFile, info.authScopes);
+    for (const register of info.registers) {
+      for (const nested of register.targets) queue.push(nested.file);
+    }
+  }
+
   /** Auth heredada de los archivos autohooks de las carpetas que contienen a `file`. */
   const directoryAuth = (file: string, routePath: string): AuthRequirement | undefined => {
     for (const hooks of directoryHooks) {
@@ -343,7 +396,13 @@ export async function scanFastifyRoutes(options: AdapterOptions): Promise<Adapte
       for (const base of filePrefixes(info.file)) {
         const routePath = normalizeRoutePath(base, ...localPrefix(info, registration.position), registration.path);
         const key = `${routePath} ${info.file}`;
-        const endpoint = endpoints.get(key) ?? { path: routePath, methods: [], fileType: 'rest' as const, sourceFile: info.file, router: 'fastify' as const };
+        const endpoint = endpoints.get(key) ?? {
+          path: routePath,
+          methods: [],
+          fileType: registration.fileType ?? 'rest',
+          sourceFile: info.file,
+          router: 'fastify' as const,
+        };
         endpoints.set(key, endpoint);
 
         for (const method of registration.methods) {
@@ -356,8 +415,7 @@ export async function scanFastifyRoutes(options: AdapterOptions): Promise<Adapte
             handlers: registration.handlers,
             routeParams: routeParamsOf(routePath),
             inheritedAuth: registration.auth
-              ? { type: 'bearer' }
-              : scoped && !scoped.exempt.some((prefix) => routePath.startsWith(prefix)) ? scoped.auth : directoryAuth(info.file, routePath),
+              ?? (scoped && !scoped.exempt.some((prefix) => routePath.startsWith(prefix)) ? scoped.auth : directoryAuth(info.file, routePath)),
             authDetector,
           });
           const meta = mergeMetadata(inferred, ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? schemaMeta : { ...schemaMeta, body: undefined, bodySchema: undefined, bodyContentType: undefined });

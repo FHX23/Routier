@@ -43,3 +43,38 @@ test('detects authentication from route hooks, scoped addHook and header reads',
   assert.deepEqual(routes.get('/v1/items/:id')?.methodsMetadata?.DELETE?.headers, ['Authorization']);
   assert.equal(routes.get('/health')?.methodsMetadata, undefined);
 });
+
+test('supports dirNameRoutePrefix false, Type.Intersect, exposeStatusRoute and mercurius', async () => {
+  const { endpoints } = await scanFastifyRoutes({ cwd: path.resolve('tests/fixtures/fastify-autoload-flat') });
+  const routes = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  assert.deepEqual([...routes.keys()].sort(), ['/api/v1/users', '/graphql', '/health']);
+  assert.deepEqual(routes.get('/health')?.methods, ['GET']);
+  assert.deepEqual(routes.get('/graphql')?.methods, ['POST']);
+
+  const bodySchema = routes.get('/api/v1/users')?.methodsMetadata?.POST?.bodySchema;
+  assert.equal(bodySchema?.properties?.email?.format, 'email');
+  assert.equal(bodySchema?.properties?.role?.type, 'string');
+  assert.deepEqual(bodySchema?.required?.sort(), ['email', 'role']);
+});
+
+test('supports prefix concatenation, fluent-json-schema and optional auth hooks', async () => {
+  const { endpoints } = await scanFastifyRoutes({ cwd: path.resolve('tests/fixtures/fastify-fluent') });
+  const routes = new Map(endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  assert.deepEqual([...routes.keys()].sort(), ['/items']);
+  const items = routes.get('/items')!;
+  assert.deepEqual(items.methods.sort(), ['GET', 'POST']);
+
+  const post = items.methodsMetadata?.POST;
+  assert.deepEqual(post?.auth, { type: 'bearer' });
+  assert.deepEqual(post?.query, ['limit']);
+  assert.equal(post?.bodySchema?.properties?.item?.type, 'object');
+  assert.deepEqual(post?.bodySchema?.properties?.item?.required, ['title']);
+  assert.equal(post?.bodySchema?.properties?.item?.properties?.tags?.type, 'array');
+  assert.ok(post?.responses?.[200]);
+
+  const get = items.methodsMetadata?.GET;
+  assert.deepEqual(get?.auth, { type: 'bearer', optional: true });
+  assert.deepEqual(get?.query, ['page']);
+});

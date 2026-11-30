@@ -890,9 +890,180 @@ export async function interpretTypeBox(text: string, filePath: string, loader: S
       if (required.length > 0) schema.required = required;
       return { schema, required: true };
     }
+    case 'Intersect': {
+      const list = args[0]?.trim() ?? '';
+      const items = list.startsWith('[') ? splitTopLevel(list.slice(1, -1)) : [];
+      let merged: JsonSchema = { type: 'object', properties: {}, 'x-validated': true };
+      for (const item of items) {
+        const inner = await interpretTypeBox(item, file, loader, depth + 1);
+        if (inner?.schema) merged = mergeObjectSchemas(merged, inner.schema);
+      }
+      return { schema: merged, required: true };
+    }
     case 'Record': return { schema: { type: 'object' }, required: true };
     default: return { schema: {}, required: true };
   }
+}
+
+// ---------------------------------------------------------------------------
+// fluent-json-schema
+// ---------------------------------------------------------------------------
+
+const FLUENT_FORMATS: Record<string, string> = {
+  EMAIL: 'email',
+  UUID: 'uuid',
+  DATE_TIME: 'date-time',
+  DATE: 'date',
+  TIME: 'time',
+  URI: 'uri',
+  URL: 'uri',
+  IPV4: 'ipv4',
+  IPV6: 'ipv6',
+};
+
+function fluentIdentifiers(code: string | null): Set<string> {
+  const names = new Set<string>();
+  if (!code) return names;
+  for (const [local, binding] of parseImports(code)) {
+    if (binding.specifier === 'fluent-json-schema') names.add(local);
+  }
+  return names;
+}
+
+export async function interpretFluentSchema(
+  text: string,
+  filePath: string,
+  loader: SourceLoader,
+  depth = 0,
+): Promise<Interpreted | null> {
+  if (depth > MAX_DEPTH) return null;
+
+  // Permite referencias tipo `Article.required()` dentro de `.prop('article', Article.required())`.
+  const directSegments = parseChain(text.trim());
+  if (directSegments && directSegments.length >= 2 && directSegments[directSegments.length - 1].name === 'required' && !directSegments[directSegments.length - 1].args?.trim()) {
+    const baseText = text.trim().replace(/\.\s*required\s*\(\s*\)\s*$/, '');
+    const inner = await interpretFluentSchema(baseText, filePath, loader, depth + 1);
+    if (inner) return { schema: inner.schema, required: true };
+  }
+
+  const resolved = await resolveExpression(text, filePath, loader);
+  if (!resolved) return null;
+  const segments = parseChain(resolved.text);
+  if (!segments || segments.length < 2 || segments[0].args !== null || segments[1].args === null) return null;
+
+  const file = resolved.filePath;
+  const fileCode = await loader.load(file);
+  if (!fluentIdentifiers(fileCode).has(segments[0].name)) return null;
+
+  const baseCall = segments[1];
+  const baseArgs = splitTopLevel(baseCall.args ?? '');
+  let schema: JsonSchema;
+  let required = false;
+  const objRequired: string[] = [];
+
+  switch (baseCall.name) {
+    case 'object':
+      schema = { type: 'object', properties: {}, 'x-validated': true };
+      break;
+    case 'string':
+      schema = { type: 'string' };
+      break;
+    case 'number':
+      schema = { type: 'number' };
+      break;
+    case 'integer':
+      schema = { type: 'integer' };
+      break;
+    case 'boolean':
+      schema = { type: 'boolean' };
+      break;
+    case 'array':
+      schema = { type: 'array', items: {} };
+      break;
+    case 'null':
+      schema = { nullable: true };
+      break;
+    case 'enum': {
+      const values = parseLiteralValue(baseArgs[0] ?? '');
+      schema = Array.isArray(values) && values.length > 0
+        ? { type: typeof values[0] === 'number' ? 'number' : typeof values[0] === 'boolean' ? 'boolean' : 'string', enum: values }
+        : { type: 'string' };
+      break;
+    }
+    default:
+      return null;
+  }
+
+  for (const segment of segments.slice(2)) {
+    if (segment.args === null) continue;
+    const segArgs = splitTopLevel(segment.args);
+    const first = segArgs[0]?.trim() ?? '';
+
+    switch (segment.name) {
+      case 'prop': {
+        const key = parseStringLiteral(first);
+        const valueExpr = segArgs[1]?.trim();
+        if (!key || !valueExpr) break;
+        const inner = await interpretFluentSchema(valueExpr, file, loader, depth + 1);
+        schema.properties ??= {};
+        schema.properties[key] = inner?.schema ?? {};
+        if (inner?.required) objRequired.push(key);
+        break;
+      }
+      case 'items': {
+        const inner = first ? await interpretFluentSchema(first, file, loader, depth + 1) : null;
+        if (inner) schema = { ...schema, type: 'array', items: inner.schema };
+        break;
+      }
+      case 'required': {
+        if (!first) {
+          required = true;
+        } else {
+          const list = parseLiteralValue(first);
+          if (Array.isArray(list)) {
+            for (const item of list) if (typeof item === 'string') objRequired.push(item);
+          }
+        }
+        break;
+      }
+      case 'enum': {
+        const values = parseLiteralValue(first);
+        if (Array.isArray(values)) schema = { ...schema, enum: values };
+        break;
+      }
+      case 'default': {
+        const value = parseLiteralValue(first);
+        if (value !== undefined) schema = { ...schema, default: value };
+        break;
+      }
+      case 'format': {
+        const directFmt = parseStringLiteral(first);
+        const upperMatch = /\b(EMAIL|UUID|DATE_TIME|DATE|TIME|URI|URL|IPV4|IPV6)\b/i.exec(first);
+        const fmt = directFmt ?? (upperMatch ? FLUENT_FORMATS[upperMatch[1].toUpperCase()] : null);
+        if (fmt) schema = { ...schema, format: fmt };
+        break;
+      }
+      case 'minLength': case 'maxLength': case 'minimum': case 'maximum': case 'minItems': case 'maxItems': {
+        const n = parseLiteralValue(first);
+        if (typeof n === 'number') schema = { ...schema, [segment.name]: n };
+        break;
+      }
+      case 'pattern': {
+        const regexLit = /^\/((?:\\.|[^/\\])+)\/[a-z]*$/.exec(first);
+        const strLit = parseStringLiteral(first);
+        if (regexLit) schema = { ...schema, pattern: regexLit[1] };
+        else if (strLit) schema = { ...schema, pattern: strLit };
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (schema.type === 'object' && objRequired.length > 0) {
+    schema.required = [...new Set([...(schema.required ?? []), ...objRequired])];
+  }
+  return { schema, required };
 }
 
 // ---------------------------------------------------------------------------
@@ -901,7 +1072,7 @@ export async function interpretTypeBox(text: string, filePath: string, loader: S
 
 /**
  * Interpreta una expresión de validación con la librería que corresponda
- * (Joi, Yup, Valibot, TypeBox, Zod o un JSON Schema literal).
+ * (Joi, Yup, Valibot, TypeBox, fluent-json-schema, Zod o un JSON Schema literal).
  */
 export async function interpretSchema(text: string, filePath: string, loader: SourceLoader): Promise<JsonSchema | null> {
   const resolved = await resolveExpression(text, filePath, loader);
@@ -913,6 +1084,8 @@ export async function interpretSchema(text: string, filePath: string, loader: So
   const valibot = await interpretValibot(expression, resolved.filePath, loader);
   if (valibot) return valibot.schema;
   if (/^(?:Type|t|T)\s*\.\s*[A-Z]/.test(expression)) return (await interpretTypeBox(expression, resolved.filePath, loader))?.schema ?? null;
+  const fluent = await interpretFluentSchema(expression, resolved.filePath, loader);
+  if (fluent) return fluent.schema;
   if (expression.startsWith('{')) {
     const literal = parseLiteralValue(expression);
     return literal && typeof literal === 'object' ? (literal as JsonSchema) : null;

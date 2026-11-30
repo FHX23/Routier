@@ -1,0 +1,9 @@
+{
+  "name": "fastify-fluent-fixture",
+  "private": true,
+  "dependencies": {
+    "@fastify/autoload": "^5.0.0",
+    "fastify": "^4.0.0",
+    "fluent-json-schema": "^4.0.0"
+  }
+}
