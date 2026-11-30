@@ -71,3 +71,28 @@ test('Astro endpoints roundtrip cleanly through OpenAPI, Postman and Insomnia wi
   assert.ok(postman.item.length > 0);
   assert.ok(insomnia.resources.length > 2);
 });
+
+test('scanProject supports Astro v2 lowercase handlers (get, post, del) and context.request.json()', async () => {
+  const astroV2 = path.resolve('tests/fixtures/astro-v2');
+  assert.deepEqual(await detectFrameworks(astroV2), ['astro']);
+
+  const scan = await scanProject({ cwd: astroV2 });
+  const byPath = new Map(scan.endpoints.map((endpoint) => [endpoint.path, endpoint]));
+
+  assert.deepEqual([...byPath.keys()].sort(), ['/api/generate', '/api/status']);
+
+  const generate = byPath.get('/api/generate')!;
+  assert.deepEqual(generate.methods, ['POST']);
+  const postMeta = generate.methodsMetadata?.POST;
+  assert.equal(postMeta?.bodyContentType, 'application/json');
+  assert.ok('prompt' in (postMeta?.bodySchema?.properties ?? {}));
+  assert.ok('temperature' in (postMeta?.bodySchema?.properties ?? {}));
+  assert.deepEqual(postMeta?.headers, ['x-api-key']);
+  assert.ok(postMeta?.responses?.[200]);
+  assert.ok(postMeta?.responses?.[400]);
+
+  const status = byPath.get('/api/status')!;
+  assert.deepEqual(status.methods.sort(), ['DELETE', 'GET']);
+  assert.deepEqual(status.methodsMetadata?.GET?.query, ['verbose']);
+  assert.ok(status.methodsMetadata?.DELETE?.responses?.[204]);
+});

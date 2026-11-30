@@ -23,7 +23,11 @@ interface AstroScanOptions {
   exclude?: string[];
 }
 
-const ASTRO_METHODS: readonly string[] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'ALL', 'DEL'];
+// Astro v2 usaba exports en minúsculas (`get`, `post`, `del`); Astro v3+ usa mayúsculas.
+const ASTRO_METHODS: readonly string[] = [
+  'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'ALL', 'DEL',
+  'get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'all', 'del',
+];
 const BODY_METHODS: HttpMethod[] = ['POST', 'PUT', 'PATCH', 'DELETE'];
 const ASTRO_IGNORE = [...DEFAULT_IGNORE, '**/.astro/**'];
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|\.d\.ts$/;
@@ -48,9 +52,10 @@ function detectExportedAstroHandlers(code: string): string[] {
 }
 
 function normalizeAstroMethod(symbol: string): HttpMethod | 'ALL' {
-  if (symbol === 'ALL') return 'ALL';
-  if (symbol === 'DEL') return 'DELETE';
-  return symbol as HttpMethod;
+  const upper = symbol.toUpperCase();
+  if (upper === 'ALL') return 'ALL';
+  if (upper === 'DEL') return 'DELETE';
+  return upper as HttpMethod;
 }
 
 /**

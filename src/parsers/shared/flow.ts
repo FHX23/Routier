@@ -510,7 +510,8 @@ async function trackFormData(code: string, variable: string, ctx: FlowContext, d
  * Infere el body de un handler estilo Fetch API (`await req.json()`, `formData()`, `text()`).
  */
 export async function inferFetchBody(handlerBody: string, ctx: FlowContext): Promise<RequestBodyInference | null> {
-  const read = /await\s+([\w$]+)\s*\.\s*(json|formData|text)\s*\(\s*\)/.exec(handlerBody);
+  // Permite tanto `await req.json()` como `await context.request.json()` (Astro).
+  const read = /await\s+([\w$]+(?:\s*\.\s*[\w$]+)*)\s*\.\s*(json|formData|text)\s*\(\s*\)/.exec(handlerBody);
   if (!read) return null;
   const [, , kind] = read;
 

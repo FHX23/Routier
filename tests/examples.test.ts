@@ -72,3 +72,20 @@ test('examples honor schema.example, maxItems, hex patterns and numeric undersco
   const hex = exampleFromPattern('^[0-9a-fA-F]+$', 24, 24);
   assert.ok(hex && /^[0-9a-fA-F]{24}$/.test(hex));
 });
+
+test('exampleFromSchema avoids null on non-nullable deeply nested or cyclic object schemas', () => {
+  const node: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      id: { type: 'integer' },
+      name: { type: 'string' },
+      note: { type: 'string', nullable: true },
+    },
+  };
+  (node.properties as Record<string, unknown>).parent = node;
+  (node.properties as Record<string, unknown>).children = { type: 'array', items: node };
+
+  const example = exampleFromSchema(node as Parameters<typeof exampleFromSchema>[0]);
+  const serialized = JSON.stringify(example);
+  assert.equal(serialized.includes(':null'), false, `unexpected null in cyclic example: ${serialized}`);
+});

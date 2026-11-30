@@ -270,9 +270,36 @@ function numberExample(schema: JsonSchema, name?: string): number {
   return value;
 }
 
+function depthFallback(schema: JsonSchema, name?: string): unknown {
+  if (schema.example !== undefined) return schema.example;
+  if (schema.default !== undefined) return schema.default;
+  if (schema.enum && schema.enum.length > 0) return schema.enum[0];
+  if (schema.anyOf && schema.anyOf.length > 0) {
+    const option = schema.anyOf.find((candidate) => !(candidate.enum?.length === 1 && candidate.enum[0] === '')) ?? schema.anyOf[0];
+    return depthFallback(option, name);
+  }
+  switch (schema.type) {
+    case 'string':
+      return stringExample(schema, name);
+    case 'number':
+    case 'integer':
+      return numberExample(schema, name);
+    case 'boolean':
+      return true;
+    case 'array': {
+      const count = schema.minItems && schema.minItems > 0 ? schema.minItems : 0;
+      return Array.from({ length: count }, () => depthFallback(schema.items ?? {}, name));
+    }
+    case 'object':
+      return {};
+    default:
+      return schema.nullable ? null : (name ? stringExample({ type: 'string' }, name) : {});
+  }
+}
+
 /** Genera un valor de ejemplo realista a partir de un JSON Schema inferido. */
 export function exampleFromSchema(schema: JsonSchema, name?: string, depth = 0): unknown {
-  if (depth > MAX_DEPTH) return null;
+  if (depth > MAX_DEPTH) return depthFallback(schema, name);
   if (schema.example !== undefined) return schema.example;
   if (schema.default !== undefined) return schema.default;
   if (schema.enum && schema.enum.length > 0) return schema.enum[0];
