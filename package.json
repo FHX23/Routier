@@ -1,7 +1,7 @@
 {
   "name": "routier",
   "version": "1.0.0",
-  "description": "Static API scanner for Next.js, Express, Fastify, NestJS and GraphQL that generates OpenAPI, Postman and Insomnia collections without running your code",
+  "description": "Static API scanner for Next.js, Astro, Express, Fastify, NestJS and GraphQL that generates OpenAPI, Postman and Insomnia collections without running your code",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -45,6 +45,7 @@
     "express",
     "fastify",
     "nestjs",
+    "astro",
     "graphql",
     "zod",
     "joi",

@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [Semantic Versioning](https://semver.org/).
 
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-01
 
 This release was driven by testing Routier against nine real projects (three private Next.js applications and six public Express, Fastify, NestJS and Next.js repositories), comparing its output with endpoint lists written by hand and sending every generated request to the running applications with Newman (Postman) and Insomnia's importer.
 
