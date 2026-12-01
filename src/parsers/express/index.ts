@@ -1,9 +1,10 @@
 import fg from 'fast-glob';
 import path from 'node:path';
-import type { Endpoint, HttpMethod } from '../../types.js';
+import type { AuthRequirement, Endpoint, HttpMethod } from '../../types.js';
 import type { AdapterOptions, AdapterResult } from '../index.js';
-import { findMatching, parseImports, parseStringLiteral, resolveExportedLocal, splitTopLevel } from '../shared/code.js';
-import { AUTH_MIDDLEWARE, inferHandlerMetadata, normalizeRoutePath, routeParamsOf } from '../shared/handler.js';
+import { findMatching, objectLiteralProps, parseImports, parseStringLiteral, resolveExportedLocal, splitTopLevel } from '../shared/code.js';
+import { AuthDetector } from '../shared/auth.js';
+import { inferHandlerMetadata, isAuthMiddleware, normalizeRoutePath, routeParamsOf } from '../shared/handler.js';
 import { SourceLoader } from '../shared/source.js';
 import { DEFAULT_IGNORE } from '../next/index.js';
 
@@ -45,7 +46,7 @@ interface FileInfo {
 interface Edge {
   child: string;
   prefix: string;
-  auth: boolean;
+  auth?: AuthRequirement;
 }
 
 function pathsFromArg(arg: string): string[] | null {
@@ -63,9 +64,9 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T) {
   map.set(key, [...(map.get(key) ?? []), value]);
 }
 
-/** Lee `.verb(args)` encadenados después de `index` (para `router.route('/x').get(...).post(...)`). */
-function readChain(code: string, index: number): { verb: string; args: string[] }[] {
-  const chain: { verb: string; args: string[] }[] = [];
+/** Lee `.verb(args)` encadenados después de `index` (para `router.route('/x').get(...).post(...)` o `router.use(...).use(...)`). */
+function readChain(code: string, index: number): { verb: string; args: string[]; close: number }[] {
+  const chain: { verb: string; args: string[]; close: number }[] = [];
   let i = index;
   while (true) {
     const next = /^\s*\.\s*([\w$]+)\s*\(/.exec(code.slice(i));
@@ -73,11 +74,117 @@ function readChain(code: string, index: number): { verb: string; args: string[] 
     const open = i + next[0].length - 1;
     const close = findMatching(code, open);
     if (close === -1) break;
-    chain.push({ verb: next[1], args: splitTopLevel(code.slice(open + 1, close)) });
+    chain.push({ verb: next[1], args: splitTopLevel(code.slice(open + 1, close)), close });
     i = close + 1;
   }
   return chain;
 }
+
+/** Registra una llamada `receiver.verb(args)`; `after` es el índice tras su `)` (para cadenas `.route()`). */
+function handleCall(info: FileInfo, receiver: string, verb: string, args: string[], after: number) {
+  const { code } = info;
+  if (verb === 'route') {
+    const paths = args[0] ? pathsFromArg(args[0]) : null;
+    if (!paths) return;
+    for (const link of readChain(code, after)) {
+      const methods = VERBS[link.verb];
+      if (!methods || link.args.length === 0) continue;
+      for (const routePath of paths) pushTo(info.registrations, receiver, { methods, path: routePath, handlers: link.args });
+    }
+    return;
+  }
+
+  if (verb === 'use') {
+    if (args.length === 0) return;
+    const prefix = pathsFromArg(args[0]);
+    pushTo(info.mounts, receiver, { prefix: prefix?.[0] ?? '', args: prefix ? args.slice(1) : args });
+    return;
+  }
+
+  // Registro de ruta: requiere un path literal y al menos un handler (descarta `map.get('/x')` o `app.get('env')`).
+  if (!VERBS[verb] || args.length < 2) return;
+  const paths = pathsFromArg(args[0]);
+  if (!paths || !paths.every((p) => p.startsWith('/') || p === '*')) return;
+  // `app.options('*', cors())` es el preflight de CORS, no un endpoint de la API.
+  if (verb === 'options' && paths.every((p) => p === '*' || p === '/*')) return;
+  for (const routePath of paths) {
+    pushTo(info.registrations, receiver, { methods: VERBS[verb], path: routePath, handlers: args.slice(1) });
+  }
+}
+
+const ROUTER_CALL = /(?:\bexpress\s*\.\s*Router|(?<![\w$.])Router|\bexpress|\bnew\s+Router)\s*\(/g;
+const CHAIN_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all', 'use', 'route']);
+
+function walkChain(info: FileInfo, receiver: string, start: number) {
+  for (const link of readChain(info.code, start)) {
+    if (!CHAIN_VERBS.has(link.verb)) break;
+    if (link.verb === 'route') {
+      handleCall(info, receiver, 'route', link.args, link.close + 1);
+      break; // los eslabones siguientes pertenecen a la ruta devuelta por `.route()`
+    }
+    handleCall(info, receiver, link.verb, link.args, link.close + 1);
+  }
+}
+
+/**
+ * Routers creados en una expresión y usados en cadena: `const api = Router().use(a).use(b)`,
+ * `export default Router().use('/api', api)`, `module.exports = express.Router().get(...)`.
+ */
+function analyseRouterExpressions(info: FileInfo) {
+  const { code } = info;
+  for (const match of code.matchAll(ROUTER_CALL)) {
+    const open = match.index! + match[0].length - 1;
+    const close = findMatching(code, open);
+    if (close === -1) continue;
+    const chain = readChain(code, close + 1);
+    const before = code.slice(Math.max(0, match.index! - 120), match.index!);
+
+    let owner: string;
+    const assigned = /(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*$/.exec(before);
+    if (assigned) owner = assigned[1];
+    else if (/(?:export\s+default|module\.exports\s*=)\s*$/.test(before)) owner = DEFAULT_NODE;
+    else if (chain.length > 0) owner = `#anon@${match.index}`;
+    else continue;
+
+    info.routers.add(owner);
+    walkChain(info, owner, close + 1);
+  }
+}
+
+/**
+ * Montajes declarados en un array y recorridos con forEach:
+ * `const routes = [{ path: '/auth', route: authRoute }]; routes.forEach((r) => router.use(r.path, r.route))`.
+ */
+function analyseMountArrays(info: FileInfo) {
+  const { code } = info;
+  const loop = /([\w$]+)\s*\.\s*forEach\s*\(\s*(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>/g;
+  for (const match of code.matchAll(loop)) {
+    const [, arrayName] = match;
+    const param = match[2] ?? match[3];
+    const body = code.slice(match.index! + match[0].length, match.index! + match[0].length + 400);
+    const use = new RegExp(`([\\w$]+)\\s*\\.\\s*use\\s*\\(\\s*${param}\\s*\\.\\s*([\\w$]+)\\s*,\\s*${param}\\s*\\.\\s*([\\w$]+)\\s*\\)`).exec(body);
+    if (!use) continue;
+    const [, receiver, pathKey, routeKey] = use;
+
+    const declaration = new RegExp(`(?:const|let|var)\\s+${arrayName}\\s*(?::[^=]+)?=\\s*\\[`).exec(code);
+    if (!declaration) continue;
+    const open = declaration.index + declaration[0].length - 1;
+    const close = findMatching(code, open);
+    if (close === -1) continue;
+    for (const item of splitTopLevel(code.slice(open + 1, close))) {
+      const props = objectLiteralProps(item);
+      const prefix = parseStringLiteral(props.get(pathKey) ?? '');
+      const route = props.get(routeKey)?.trim();
+      if (prefix === null || !route) continue;
+      pushTo(info.mounts, receiver, { prefix, args: [route] });
+    }
+    // El `router.use(r.path, r.route)` genérico ya no aporta nada.
+    const mounts = info.mounts.get(receiver) ?? [];
+    info.mounts.set(receiver, mounts.filter((mount) => !mount.args.some((arg) => arg.trim().startsWith(`${param}.`))));
+  }
+}
+
+export const DEFAULT_NODE = '#default';
 
 export function analyseExpressFile(file: string, absolute: string, code: string): FileInfo {
   const info: FileInfo = { file, absolute, code, routers: new Set(), registrations: new Map(), mounts: new Map() };
@@ -91,35 +198,13 @@ export function analyseExpressFile(file: string, absolute: string, code: string)
     const open = match.index! + match[0].length - 1;
     const close = findMatching(code, open);
     if (close === -1) continue;
-    const args = splitTopLevel(code.slice(open + 1, close));
-
-    if (verb === 'route') {
-      const paths = args[0] ? pathsFromArg(args[0]) : null;
-      if (!paths) continue;
-      for (const link of readChain(code, close + 1)) {
-        const methods = VERBS[link.verb];
-        if (!methods || link.args.length === 0) continue;
-        for (const routePath of paths) pushTo(info.registrations, receiver, { methods, path: routePath, handlers: link.args });
-      }
-      continue;
-    }
-
-    if (verb === 'use') {
-      if (args.length === 0) continue;
-      const prefix = pathsFromArg(args[0]);
-      pushTo(info.mounts, receiver, { prefix: prefix?.[0] ?? '', args: prefix ? args.slice(1) : args });
-      continue;
-    }
-
-    // Registro de ruta: requiere un path literal y al menos un handler (descarta `map.get('/x')` o `app.get('env')`).
-    if (args.length < 2) continue;
-    const paths = pathsFromArg(args[0]);
-    if (!paths || !paths.every((p) => p.startsWith('/') || p === '*')) continue;
-    for (const routePath of paths) {
-      pushTo(info.registrations, receiver, { methods: VERBS[verb], path: routePath, handlers: args.slice(1) });
-    }
+    handleCall(info, receiver, verb, splitTopLevel(code.slice(open + 1, close)), close + 1);
+    // Seguir cadenas como `router.use('/a', rA).use('/b', rB)` o `router.post('/x', h1).get('/y', h2)`.
+    if (verb !== 'route') walkChain(info, receiver, close + 1);
   }
 
+  analyseRouterExpressions(info);
+  analyseMountArrays(info);
   return info;
 }
 
@@ -154,6 +239,15 @@ async function resolveMountTarget(
     return [nodeId(info.file, ident)];
   }
 
+  // Router anónimo inline dentro de `app.use('/prefix', Router().get(...))`.
+  if (/^(?:(?:express\s*\.\s*)?Router|express|new\s+Router)\s*\(/.test(text)) {
+    for (const router of info.routers) {
+      if (!router.startsWith('#anon@')) continue;
+      const idx = Number(router.slice('#anon@'.length));
+      if (info.code.slice(idx).startsWith(text)) return [nodeId(info.file, router)];
+    }
+  }
+
   let specifier: string | null = null;
   let imported = 'default';
   if (inlineRequire) {
@@ -173,6 +267,8 @@ async function resolveMountTarget(
 
   // Una fábrica (`createUsersRouter(db)`) monta los routers que declara su módulo.
   if (!callee && imported !== '*') {
+    // `export default Router().use(...)`: el router anónimo exportado.
+    if (imported === 'default' && targetInfo.routers.has(DEFAULT_NODE)) return [nodeId(targetInfo.file, DEFAULT_NODE)];
     const local = resolveExportedLocal(targetInfo.code, imported);
     if (local && (targetInfo.routers.has(local) || targetInfo.registrations.has(local) || targetInfo.mounts.has(local))) {
       return [nodeId(targetInfo.file, local)];
@@ -181,9 +277,20 @@ async function resolveMountTarget(
   return routerNodesOf(targetInfo);
 }
 
+function mergeAuth(current: AuthRequirement | undefined, next: AuthRequirement | undefined): AuthRequirement | undefined {
+  if (!next) return current;
+  if (!current) return next;
+  // Un bearer genérico (detectado por nombre de middleware) no debe pisar una sesión ya inferida.
+  if (current.type === 'session' && next.type === 'bearer') return current;
+  if (current.type === 'bearer' && current.optional && next.type === 'bearer' && !next.optional) return next;
+  if (current.type === 'bearer' && !current.optional && next.type === 'bearer' && next.optional) return current;
+  return next;
+}
+
 export async function scanExpressRoutes(options: AdapterOptions): Promise<AdapterResult> {
   const cwd = path.resolve(options.cwd);
   const loader = new SourceLoader(cwd);
+  const authDetector = new AuthDetector(cwd, loader);
   const warnings: string[] = [];
   const files = new Map<string, FileInfo>();
 
@@ -201,7 +308,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
   // Grafo de montajes: padre -> hijos con prefijo; también middlewares de auth por router.
   const edges = new Map<string, Edge[]>();
   const children = new Set<string>();
-  const nodeAuth = new Set<string>();
+  const nodeAuth = new Map<string, AuthRequirement>();
   const graphqlEndpoints: Endpoint[] = [];
 
   for (const info of files.values()) {
@@ -209,13 +316,18 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
       const parent = nodeId(info.file, receiver);
       for (const mount of mounts) {
         const targets: string[] = [];
-        let edgeAuth = false;
+        let edgeAuth: AuthRequirement | undefined;
         for (const arg of mount.args) {
           const resolved = await resolveMountTarget(arg, info, files, loader, cwd);
           if (resolved.length > 0) {
             targets.push(...resolved);
-          } else if (AUTH_MIDDLEWARE.test(arg.split('(')[0])) {
-            edgeAuth = true;
+          } else {
+            const cookieAuth = await authDetector.cookieAuthFromMiddleware(arg, info.absolute);
+            if (cookieAuth) {
+              edgeAuth = mergeAuth(edgeAuth, cookieAuth);
+            } else if (isAuthMiddleware(arg.split('(')[0])) {
+              edgeAuth = mergeAuth(edgeAuth, /optional/i.test(arg) ? { type: 'bearer', optional: true } : { type: 'bearer' });
+            }
           }
         }
 
@@ -223,7 +335,7 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
           if (/\/graphql$/.test(mount.prefix)) {
             graphqlEndpoints.push({ path: normalizeRoutePath(mount.prefix), methods: ['POST'], fileType: 'graphql', sourceFile: info.file, router: 'express' });
           } else if (edgeAuth && !mount.prefix) {
-            nodeAuth.add(parent);
+            nodeAuth.set(parent, mergeAuth(nodeAuth.get(parent), edgeAuth)!);
           }
           continue;
         }
@@ -238,30 +350,30 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
   }
 
   // Recorre desde las raíces (routers que nadie monta) acumulando prefijos.
-  const placements = new Map<string, { prefix: string; auth: boolean }[]>();
-  const visit = (node: string, prefix: string, auth: boolean, trail: Set<string>) => {
+  const placements = new Map<string, { prefix: string; auth?: AuthRequirement }[]>();
+  const visit = (node: string, prefix: string, auth: AuthRequirement | undefined, trail: Set<string>) => {
     if (trail.has(node)) {
       warnings.push(`Circular router mount detected at ${node.replace('#', ' -> ')}.`);
       return;
     }
-    const withAuth = auth || nodeAuth.has(node);
+    const withAuth = mergeAuth(auth, nodeAuth.get(node));
     pushTo(placements, node, { prefix, auth: withAuth });
     const nextTrail = new Set(trail).add(node);
     for (const edge of edges.get(node) ?? []) {
-      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), withAuth || edge.auth, nextTrail);
+      visit(edge.child, normalizeRoutePath(prefix, edge.prefix), mergeAuth(withAuth, edge.auth), nextTrail);
     }
   };
 
   const allNodes = [...files.values()].flatMap(routerNodesOf);
   for (const node of allNodes) {
-    if (!children.has(node)) visit(node, '', false, new Set());
+    if (!children.has(node)) visit(node, '', undefined, new Set());
   }
 
   const endpoints = new Map<string, Endpoint>();
   for (const info of files.values()) {
     for (const [receiver, registrations] of info.registrations) {
       const node = nodeId(info.file, receiver);
-      for (const placement of placements.get(node) ?? [{ prefix: '', auth: false }]) {
+      for (const placement of placements.get(node) ?? [{ prefix: '', auth: undefined }]) {
         for (const registration of registrations) {
           const routePath = normalizeRoutePath(placement.prefix, registration.path);
           const key = `${routePath} ${info.file}`;
@@ -283,7 +395,8 @@ export async function scanExpressRoutes(options: AdapterOptions): Promise<Adapte
               method,
               handlers: registration.handlers,
               routeParams: routeParamsOf(routePath),
-              requiresAuth: placement.auth,
+              inheritedAuth: placement.auth,
+              authDetector,
             });
             if (meta) endpoint.methodsMetadata = { ...endpoint.methodsMetadata, [method]: meta };
           }

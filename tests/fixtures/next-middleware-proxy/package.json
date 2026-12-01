@@ -1,0 +1,8 @@
+{
+  "name": "next-middleware-proxy-fixture",
+  "private": true,
+  "dependencies": {
+    "next": "^16.0.0",
+    "next-auth": "^5.0.0-beta.25"
+  }
+}

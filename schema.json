@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Routier Configuration",
+  "description": "Configuration file (routier.json) for Routier static API scanner and collection exporter.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema reference for editor autocompletion and validation."
+    },
+    "framework": {
+      "type": "string",
+      "enum": ["auto", "next", "express", "fastify", "nestjs", "astro"],
+      "default": "auto",
+      "description": "Backend framework to scan. 'auto' detects it from package.json."
+    },
+    "out": {
+      "type": "string",
+      "default": "./routier-exports",
+      "description": "Output directory for exported collections, relative to the scanned project root."
+    },
+    "baseUrl": {
+      "type": "string",
+      "default": "{{baseUrl}}",
+      "description": "Base URL for generated API requests."
+    },
+    "format": {
+      "type": "string",
+      "enum": ["all", "openapi", "postman", "insomnia"],
+      "default": "all",
+      "description": "Collection format(s) to generate."
+    },
+    "groupBy": {
+      "type": "string",
+      "enum": ["type", "method", "path", "none"],
+      "default": "type",
+      "description": "Folder grouping strategy for Postman and Insomnia collections."
+    },
+    "sort": {
+      "type": "string",
+      "enum": ["alpha", "none"],
+      "default": "alpha",
+      "description": "Ordering of generated requests within folders."
+    },
+    "graphqlSchema": {
+      "type": "string",
+      "description": "Explicit path to a GraphQL SDL file (.graphql or .gql)."
+    },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Glob patterns to ignore during route and schema scanning."
+    }
+  }
+}

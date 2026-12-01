@@ -1,0 +1,123 @@
+name: 'Routier API Collections & Diff'
+description: 'Statically scan your API source code to keep OpenAPI, Postman and Insomnia collections up to date and report API contract changes in pull requests.'
+author: 'Matias Arenas (FHX23)'
+
+branding:
+  icon: 'compass'
+  color: 'blue'
+
+inputs:
+  cwd:
+    description: 'Project directory to scan.'
+    required: false
+    default: '.'
+  framework:
+    description: 'Framework to scan (auto, next, express, fastify, nestjs, astro).'
+    required: false
+    default: 'auto'
+  format:
+    description: 'Export format(s) to generate (all, openapi, postman, insomnia, or none to only diff).'
+    required: false
+    default: 'all'
+  out:
+    description: 'Output directory for exported collections, relative to cwd (defaults to routier.json or ./routier-exports).'
+    required: false
+    default: ''
+  base-url:
+    description: 'Base URL for generated API requests.'
+    required: false
+    default: ''
+  base-openapi:
+    description: 'Explicit baseline OpenAPI JSON file to diff against. Defaults to base branch or existing routier-openapi.json.'
+    required: false
+    default: ''
+  graphql-schema:
+    description: 'Explicit path to a GraphQL schema file (.graphql or .gql).'
+    required: false
+    default: ''
+  exclude:
+    description: 'Comma- or space-separated glob patterns to skip.'
+    required: false
+    default: ''
+  comment-on-pr:
+    description: 'Post or update a sticky API diff comment on pull requests (requires pull-requests: write).'
+    required: false
+    default: 'true'
+  github-token:
+    description: 'GitHub token used to post pull request comments.'
+    required: false
+    default: ${{ github.token }}
+  fail-on-breaking:
+    description: 'Exit with code 1 when breaking API changes are detected.'
+    required: false
+    default: 'false'
+  fail-on-changes:
+    description: 'Exit with code 1 when any API contract changes are detected.'
+    required: false
+    default: 'false'
+  auto-commit:
+    description: 'Commit and push regenerated collection files back to the branch when they change.'
+    required: false
+    default: 'false'
+  commit-message:
+    description: 'Commit message used when auto-commit is enabled.'
+    required: false
+    default: 'chore: update API collections [skip ci]'
+  version:
+    description: 'Routier npm version to run (e.g. latest, 1.0.0, or local).'
+    required: false
+    default: 'latest'
+  setup-node:
+    description: 'Automatically set up Node.js 22 before running Routier.'
+    required: false
+    default: 'true'
+
+outputs:
+  has-changes:
+    description: 'Whether any API contract changes were detected (true or false).'
+    value: ${{ steps.routier.outputs.has-changes }}
+  has-breaking-changes:
+    description: 'Whether breaking API contract changes were detected (true or false).'
+    value: ${{ steps.routier.outputs.has-breaking-changes }}
+  breaking-count:
+    description: 'Number of breaking API changes detected.'
+    value: ${{ steps.routier.outputs.breaking-count }}
+  non-breaking-count:
+    description: 'Number of non-breaking API changes detected.'
+    value: ${{ steps.routier.outputs.non-breaking-count }}
+  openapi-file:
+    description: 'Absolute path to the generated routier-openapi.json file.'
+    value: ${{ steps.routier.outputs.openapi-file }}
+  markdown-file:
+    description: 'Absolute path to the generated Markdown diff report.'
+    value: ${{ steps.routier.outputs.markdown-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Node.js
+      if: inputs.setup-node == 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: '22'
+
+    - name: Run Routier
+      id: routier
+      shell: bash
+      env:
+        INPUT_CWD: ${{ inputs.cwd }}
+        INPUT_FRAMEWORK: ${{ inputs.framework }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_BASE_URL: ${{ inputs['base-url'] }}
+        INPUT_BASE_OPENAPI: ${{ inputs['base-openapi'] }}
+        INPUT_GRAPHQL_SCHEMA: ${{ inputs['graphql-schema'] }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_COMMENT_ON_PR: ${{ inputs['comment-on-pr'] }}
+        INPUT_GITHUB_TOKEN: ${{ inputs['github-token'] }}
+        INPUT_FAIL_ON_BREAKING: ${{ inputs['fail-on-breaking'] }}
+        INPUT_FAIL_ON_CHANGES: ${{ inputs['fail-on-changes'] }}
+        INPUT_AUTO_COMMIT: ${{ inputs['auto-commit'] }}
+        INPUT_COMMIT_MESSAGE: ${{ inputs['commit-message'] }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: node "${GITHUB_ACTION_PATH}/.github/action/run.mjs"

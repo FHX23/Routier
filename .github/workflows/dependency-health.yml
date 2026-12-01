@@ -1,0 +1,48 @@
+name: Dependency Health
+
+# Checks weekly (and on demand) whether any dependency has been marked deprecated on npm
+# without releasing a new version, or has known production vulnerabilities.
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level=moderate
+
+      - name: Check npm registry for deprecated dependencies
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const pkg = require("./package.json");
+            const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+            let failed = false;
+            for (const name of deps) {
+              const out = execFileSync("npm", ["view", name, "deprecated", "--json"], { encoding: "utf8" }).trim();
+              if (out) {
+                console.error(`::error::Package ${name} is deprecated: ${out}`);
+                failed = true;
+              }
+            }
+            if (failed) process.exit(1);
+            console.log(`Checked ${deps.length} direct packages: none deprecated.`);
+          '

@@ -52,6 +52,16 @@ test('scanGraphQLSchema supports extend type, custom root types, enums and input
 
   const createUser = result.operations.find((op) => op.name === 'createUser');
   assert.deepEqual(createUser?.variables, {
-    input: { email: 'string', role: 'ADMIN', tags: ['string'], profile: { age: 0 } },
+    input: { email: 'user@example.com', role: 'ADMIN', tags: ['string'], profile: { age: 0 } },
   });
+});
+
+test('scanGraphQLSchema detects per-operation resolver auth (HOF wrappers and inline context checks)', async () => {
+  const result = await scanGraphQLSchema({ cwd: path.resolve('tests/fixtures/graphql-auth') });
+  const byName = new Map(result.operations.map((op) => [op.name, op]));
+
+  assert.equal(byName.get('publicHealth')?.auth, undefined);
+  assert.deepEqual(byName.get('getItem')?.auth, { type: 'session', cookie: 'better-auth.session_token' });
+  assert.deepEqual(byName.get('createItem')?.auth, { type: 'session', cookie: 'better-auth.session_token' });
+  assert.deepEqual(byName.get('deleteItem')?.auth, { type: 'bearer' });
 });

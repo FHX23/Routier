@@ -28,7 +28,7 @@ export async function writeExports(scan: ScanResult, options: WriteExportsOption
     : [options.format];
 
   // Generar OpenAPI centralizado (fuente de verdad para el resto de formatos)
-  const project = await readProjectInfo(options.cwd);
+  const project = await readProjectInfo(options.cwd, scan);
   const openapiObj = generateOpenAPI(scan, { baseUrl: options.baseUrl, ...project });
 
   if (formats.includes('openapi')) {
@@ -60,15 +60,53 @@ export async function writeExports(scan: ScanResult, options: WriteExportsOption
   return writtenFiles;
 }
 
-/** Toma nombre y versión del `package.json` del proyecto analizado, si existe. */
-async function readProjectInfo(cwd: string): Promise<{ title?: string; version?: string }> {
+async function readPackageMeta(packageJsonPath: string): Promise<{ title?: string; version?: string }> {
   try {
-    const pkg = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf-8'));
+    const pkg = JSON.parse(await readFile(packageJsonPath, 'utf-8'));
     return {
-      title: typeof pkg.name === 'string' ? `${pkg.name} API` : undefined,
-      version: typeof pkg.version === 'string' ? pkg.version : undefined,
+      title: typeof pkg.name === 'string' && pkg.name.trim() ? `${pkg.name.trim()} API` : undefined,
+      version: typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : undefined,
     };
   } catch {
     return {};
   }
+}
+
+/**
+ * Toma nombre y versión del `package.json` del proyecto analizado; en monorepos cuya raíz
+ * no declara `name`/`version`, recurre al `package.json` del subproyecto que aporta las rutas.
+ */
+async function readProjectInfo(cwd: string, scan: ScanResult): Promise<{ title?: string; version?: string }> {
+  const root = path.resolve(cwd);
+  const meta = await readPackageMeta(path.join(root, 'package.json'));
+  if (meta.title && meta.version) return meta;
+
+  const candidateDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  const sourceFiles = [
+    ...scan.endpoints.map((endpoint) => endpoint.sourceFile),
+    ...scan.graphqlOperations.map((op) => op.sourceFile),
+  ];
+
+  for (const sourceFile of sourceFiles) {
+    let dir = path.dirname(path.resolve(root, sourceFile));
+    while (dir !== root && dir.startsWith(root + path.sep)) {
+      if (!seenDirs.has(dir)) {
+        seenDirs.add(dir);
+        candidateDirs.push(dir);
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+
+  for (const dir of candidateDirs) {
+    const subMeta = await readPackageMeta(path.join(dir, 'package.json'));
+    if (!meta.title && subMeta.title) meta.title = subMeta.title;
+    if (!meta.version && subMeta.version) meta.version = subMeta.version;
+    if (meta.title && meta.version) break;
+  }
+
+  return meta;
 }

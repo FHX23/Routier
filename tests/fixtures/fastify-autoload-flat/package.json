@@ -1,0 +1,10 @@
+{
+  "name": "fastify-autoload-flat-fixture",
+  "private": true,
+  "dependencies": {
+    "@fastify/autoload": "^5.0.0",
+    "@fastify/under-pressure": "^8.0.0",
+    "fastify": "^4.0.0",
+    "mercurius": "^14.0.0"
+  }
+}

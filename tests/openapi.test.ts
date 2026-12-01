@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { test } from 'node:test';
+import { generateInsomniaExport } from '../src/exporters/insomnia.js';
+import { generatePostmanCollection } from '../src/exporters/postman.js';
 import { generateOpenAPI, parseOpenAPI } from '../src/generators/openapi.js';
+import { scanProject } from '../src/scanner.js';
 import type { ScanResult } from '../src/types.js';
 
 const scan: ScanResult = {
@@ -125,4 +129,37 @@ test('generateOpenAPI exports strict variables when baseUrl is variable template
   
   assert.equal(openapi.servers[0].url, '{baseUrl}');
   assert.equal(openapi.servers[0].variables?.baseUrl.default, 'http://localhost:3000');
+});
+
+test('DELETE request bodies are inferred and exported to OpenAPI, Postman and Insomnia across frameworks', async () => {
+  for (const fw of ['express', 'nestjs', 'next', 'fastify'] as const) {
+    const cwd = path.resolve('tests/fixtures/delete-bodies', fw);
+    const result = await scanProject({ cwd, framework: fw });
+    const openapi: any = generateOpenAPI(result, { baseUrl: 'http://localhost:3000' });
+    const routePath = fw === 'next' ? '/api/items' : '/items';
+    const deleteOp = openapi.paths[routePath]?.delete;
+    assert.ok(deleteOp?.requestBody, `${fw}: DELETE requestBody`);
+    assert.ok(deleteOp.requestBody.content['application/json'].schema.properties.reason, `${fw}: reason property`);
+
+    const postman: any = generatePostmanCollection(openapi, { baseUrl: 'http://localhost:3000', groupBy: 'none' });
+    assert.ok(postman.item[0].request.body?.raw?.includes('reason'), `${fw}: Postman DELETE body`);
+
+    const insomnia: any = generateInsomniaExport(openapi, { baseUrl: 'http://localhost:3000', groupBy: 'none' });
+    const req = (insomnia.resources as any[]).find((r) => r._type === 'request');
+    assert.ok(req?.body?.text?.includes('reason'), `${fw}: Insomnia DELETE body`);
+  }
+});
+
+test('generateOpenAPI and parseOpenAPI preserve per-operation GraphQL auth and register securitySchemes', async () => {
+  const result = await scanProject({ cwd: path.resolve('tests/fixtures/graphql-auth') });
+  const openapi: any = generateOpenAPI(result, { baseUrl: 'http://localhost:3000' });
+
+  assert.ok(openapi.components?.securitySchemes?.sessionAuth);
+  assert.ok(openapi.components?.securitySchemes?.bearerAuth);
+
+  const restored = parseOpenAPI(openapi);
+  const byName = new Map(restored.graphqlOperations.map((op) => [op.name, op]));
+  assert.equal(byName.get('publicHealth')?.auth, undefined);
+  assert.deepEqual(byName.get('getItem')?.auth, { type: 'session', cookie: 'better-auth.session_token' });
+  assert.deepEqual(byName.get('deleteItem')?.auth, { type: 'bearer' });
 });

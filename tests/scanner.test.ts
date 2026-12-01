@@ -11,7 +11,8 @@ test('detectFrameworks reads package.json and falls back to every adapter', asyn
   assert.deepEqual(await detectFrameworks(fixture('express-app')), ['express']);
   assert.deepEqual(await detectFrameworks(fixture('fastify-app')), ['fastify']);
   assert.deepEqual(await detectFrameworks(fixture('nest-app')), ['nestjs']);
-  assert.deepEqual(await detectFrameworks(fixture('next-app')), ['next', 'express', 'fastify', 'nestjs']);
+  assert.deepEqual(await detectFrameworks(fixture('next-app')), ['next', 'express', 'fastify', 'nestjs', 'astro']);
+  assert.deepEqual(await detectFrameworks(fixture('astro-app')), ['astro']);
 });
 
 test('scanProject auto-detects the framework and honours an explicit one', async () => {
@@ -39,4 +40,17 @@ test('every framework fixture produces an OpenAPI document with the expected ope
     assert.ok(operation, `${name}: ${method.toUpperCase()} ${route}`);
     assert.deepEqual(operation.security, [{ bearerAuth: [] }], `${name}: auth`);
   }
+});
+
+test('detectFrameworks returns empty list for unsupported web frameworks like Hono', async () => {
+  assert.deepEqual(await detectFrameworks(fixture('hono-app')), []);
+  const honoScan = await scanProject({ cwd: fixture('hono-app') });
+  assert.equal(honoScan.endpoints.length, 0);
+
+  const astroScan = await scanProject({ cwd: fixture('astro-app') });
+  assert.equal(astroScan.endpoints.length, 1);
+  assert.equal(astroScan.endpoints[0].router, 'astro');
+  assert.equal(astroScan.endpoints[0].path, '/api/ping');
+  assert.deepEqual(astroScan.endpoints[0].methods, ['GET']);
+  assert.deepEqual(astroScan.endpoints[0].methodsMetadata?.GET?.query, ['q']);
 });

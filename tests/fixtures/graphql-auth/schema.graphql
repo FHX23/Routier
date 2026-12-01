@@ -1,0 +1,14 @@
+type Item {
+  id: ID!
+  name: String!
+}
+
+type Query {
+  publicHealth: String!
+  getItem(id: ID!): Item
+}
+
+type Mutation {
+  createItem(name: String!): Item!
+  deleteItem(id: ID!): Boolean!
+}

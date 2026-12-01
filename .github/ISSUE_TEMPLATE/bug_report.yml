@@ -24,6 +24,6 @@ body:
     id: versions
     attributes:
       label: Versions
-      placeholder: routier 0.2.0, Node 22.12, Next.js 15 / Express 5 / NestJS 11
+      placeholder: routier 1.0.0, Node 22.12, Next.js 15 / Express 5 / NestJS 11
     validations:
       required: true

@@ -1,0 +1,9 @@
+{
+  // Base configuration with comments and trailing commas (JSONC)
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@schemas/*": ["src/schemas/*"],
+    },
+  },
+}

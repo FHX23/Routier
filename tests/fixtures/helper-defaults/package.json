@@ -1,0 +1,8 @@
+{
+  "name": "helper-defaults-fixture",
+  "private": true,
+  "dependencies": {
+    "express": "^4.19.0",
+    "next": "^15.0.0"
+  }
+}

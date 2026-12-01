@@ -5,8 +5,24 @@ import { scanExpressRoutes } from './express/index.js';
 import { scanFastifyRoutes } from './fastify/index.js';
 import { scanNestRoutes } from './nestjs/index.js';
 import { scanNextRoutes } from './next/index.js';
+import { scanAstroRoutes } from './astro/index.js';
 
-export const FRAMEWORKS: readonly Framework[] = ['next', 'express', 'fastify', 'nestjs'];
+export const FRAMEWORKS: readonly Framework[] = ['next', 'express', 'fastify', 'nestjs', 'astro'];
+
+// Frameworks web fuera del alcance de Routier: si el proyecto declara uno y ninguno soportado,
+// evitamos el fallback a todos los adapters para no generar falsos positivos sobre sus rutas.
+const UNSUPPORTED_WEB_FRAMEWORKS = new Set([
+  '@sveltejs/kit',
+  'nuxt',
+  'hono',
+  'koa',
+  '@hapi/hapi',
+  'elysia',
+  '@adonisjs/core',
+  '@remix-run/node',
+  '@remix-run/react',
+  '@solidjs/start',
+]);
 
 export interface AdapterOptions {
   cwd: string;
@@ -25,6 +41,7 @@ const ADAPTERS: Record<Framework, Adapter> = {
   express: scanExpressRoutes,
   fastify: scanFastifyRoutes,
   nestjs: scanNestRoutes,
+  astro: async (options) => ({ endpoints: await scanAstroRoutes(options), warnings: [] }),
 };
 
 /**
@@ -43,6 +60,7 @@ export async function detectFrameworks(cwd: string): Promise<Framework[]> {
 
   const found: Framework[] = [];
   if (deps.next) found.push('next');
+  if (deps.astro) found.push('astro');
   if (deps['@nestjs/core']) {
     // NestJS corre sobre Express o Fastify: sus rutas se leen de los controladores.
     found.push('nestjs');
@@ -51,7 +69,9 @@ export async function detectFrameworks(cwd: string): Promise<Framework[]> {
     if (deps.fastify) found.push('fastify');
   }
 
-  return found.length > 0 ? found : [...FRAMEWORKS];
+  if (found.length > 0) return found;
+  if (Object.keys(deps).some((dep) => UNSUPPORTED_WEB_FRAMEWORKS.has(dep))) return [];
+  return [...FRAMEWORKS];
 }
 
 export async function runAdapters(frameworks: Framework[], options: AdapterOptions): Promise<AdapterResult> {
