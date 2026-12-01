@@ -1,5 +1,5 @@
 name: 'Routier API Collections & Diff'
-description: 'Statically scan your API source code to keep OpenAPI, Postman and Insomnia collections up to date and report API contract changes in pull requests.'
+description: 'Statically scan API code to sync OpenAPI, Postman and Insomnia collections and report API contract diffs in PRs.'
 author: 'Matias Arenas (FHX23)'
 
 branding:

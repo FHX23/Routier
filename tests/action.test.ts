@@ -45,6 +45,8 @@ function parseGithubOutputs(raw: string): Record<string, string> {
 test('action.yml defines composite action inputs, outputs and branding', async () => {
   const raw = await readFile(path.resolve('action.yml'), 'utf-8');
   assert.match(raw, /name:\s*['"]?Routier/i);
+  const desc = /^description:\s*['"]?([^'"\r\n]+)/m.exec(raw)?.[1]?.trim() ?? '';
+  assert.ok(desc.length > 0 && desc.length < 125, `GitHub Marketplace requires description < 125 chars, got ${desc.length}`);
   assert.match(raw, /using:\s*['"]?composite['"]?/);
   assert.match(raw, /fail-on-breaking:/);
   assert.match(raw, /comment-on-pr:/);

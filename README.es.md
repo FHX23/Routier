@@ -7,7 +7,7 @@
 
 **Routier** analiza el código fuente de tu API y genera colecciones **OpenAPI 3**, **Postman** e **Insomnia** listas para importar, sin decoradores, anotaciones ni servidor corriendo.
 
-Soporta **Next.js** (App Router, Pages Router y colecciones de Payload CMS), **Express**, **Fastify**, **NestJS**, **Astro** (`APIRoute`) y schemas **GraphQL**. Además infiere la autenticación (tokens Bearer, sesiones por cookie y guards por operación en resolvers GraphQL), los parámetros de query, los bodies y los schemas de respuesta a partir de tus validaciones Zod, Joi, Yup, Valibot, TypeBox y JSON Schema, de tus DTOs, modelos Mongoose, tipos TypeScript o directamente de tus handlers.
+Soporta **Next.js** (App Router, Pages Router y colecciones de Payload CMS), **Express**, **Fastify**, **NestJS**, **Astro** (`APIRoute`) y schemas **GraphQL**. Además infiere la autenticación (tokens Bearer, sesiones por cookie y guards por operación en resolvers GraphQL), los parámetros de query, los bodies y los schemas de respuesta a partir de tus validaciones Zod, Joi, Yup, Valibot, TypeBox, `fluent-json-schema` y JSON Schema, de tus DTOs, modelos Mongoose, tipos TypeScript o directamente de tus handlers.
 
 [Read in English](./README.md)
 
@@ -19,6 +19,14 @@ $ npx routier export --base-url http://localhost:3000
 ◆  Written routier-exports/routier-postman.json
 ◆  Written routier-exports/routier-insomnia.json
 ```
+
+### Puntos clave
+
+- **Sin ejecutar código**: análisis 100% estático de TypeScript y JavaScript — nunca importa, evalúa ni levanta tu servidor.
+- **OpenAPI 3 como fuente única de verdad**: las colecciones de Postman e Insomnia se generan directamente a partir del OpenAPI.
+- **Ejemplos listos para validar**: los bodies y query params respetan reglas de `min`/`max`, regex, formatos, enums y decoradores.
+- **Diff de contratos y CI**: comando `routier diff` integrado y GitHub Action oficial (`FHX23/Routier`) para detectar cambios *breaking* en pull requests.
+- **Ligero**: solo 5 dependencias de runtime, Node.js `>=22.12`.
 
 ## Contenido
 
@@ -246,7 +254,7 @@ Routier lee tu código de forma estática y nunca lo ejecuta, así que solo ve l
 
 - Los frameworks fuera de los cinco adaptadores soportados (Next.js, Express, Fastify, NestJS y Astro) — como proyectos Hono, Koa, Nuxt o SvelteKit — se omiten limpiamente cuando figuran en `package.json`. Tampoco se cubren Server Actions (`"use server"`) ni gateways WebSocket.
 - Se omiten las rutas cuyo path se construye en runtime (`app.get(prefix + '/x')`, tablas de rutas cargadas de otros módulos o generadas dinámicamente). Los arrays literales recorridos con `forEach` y las colecciones de Payload CMS declaradas en `payload.config.*` sí se soportan.
-- No se interpretan librerías de validación distintas de Zod, Joi, Yup, Valibot, TypeBox, class-validator y JSON Schema (por ejemplo ArkType o Superstruct); en ese caso Routier toma los tipos de retorno TypeScript de validadores imperativos, los esquemas Mongoose o los campos que lee tu handler.
+- No se interpretan librerías de validación distintas de Zod, Joi, Yup, Valibot, TypeBox, `fluent-json-schema`, class-validator y JSON Schema (por ejemplo ArkType o Superstruct); en ese caso Routier toma los tipos de retorno TypeScript de validadores imperativos, los esquemas Mongoose o los campos que lee tu handler.
 - Las operaciones GraphQL se leen desde SDL (con auth a nivel del endpoint y por operación desde resolvers HOF/en línea). Los schemas code-first (`@Resolver` de NestJS, Pothos, TypeGraphQL…) no se infieren si no hay un archivo `.graphql` o un template estático `gql`.
 - Los valores de ejemplo cumplen las validaciones declaradas, pero no son datos reales: los IDs de registros existentes, los valores únicos y las reglas cruzadas `refine()` / `superRefine()` todavía hay que completarlos a mano.
 
@@ -254,16 +262,14 @@ Si Routier no reconoce un patrón que usas, [abre un issue](https://github.com/F
 
 ## Roadmap
 
-- [x] Next.js App Router, Pages Router y colecciones de Payload CMS
-- [x] Schemas GraphQL (SDL) y auth por operación en resolvers
-- [x] Exportadores OpenAPI 3, Postman e Insomnia
-- [x] Configuración con `routier.json`
-- [x] Inferencia de auth, cabeceras, query params y bodies Zod
-- [x] Express, Fastify, NestJS y Astro
-- [x] Schemas Joi y TypeBox, sesiones por cookie, modelos Mongoose y bodies sin librerías de validación
-- [x] Schemas Yup y Valibot
-- [x] Schemas de respuesta
-- [x] GitHub Action que mantenga las colecciones actualizadas y reporte cambios de la API en los pull requests
+El núcleo REST, GraphQL, diff de contratos, inferencia de schemas y CI salió en **v1.0.0** (ver [CHANGELOG.md](./CHANGELOG.md)). Las próximas metas se enfocan en resolución estática más profunda y nuevos protocolos:
+
+- [ ] Resolución estática de módulos GraphQL SDL ensamblados con plantillas `${...}`
+- [ ] Rastreo inter-archivo de fábricas / DI en Express (`createApp({ router })`)
+- [ ] Adaptadores para otros frameworks (Hono, SvelteKit, Koa)
+- [ ] Exportador AsyncAPI para WebSockets y gateways de Socket.IO
+- [ ] Modo opcional de solo inventario para Next.js Server Actions (`"use server"`)
+- [ ] Heurísticas entre campos para valores de ejemplo (confirmaciones y rangos numéricos)
 
 ## Contribuir
 
