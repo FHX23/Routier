@@ -7,7 +7,7 @@
 
 **Routier** scans the source code of your API and generates ready-to-import **OpenAPI 3**, **Postman** and **Insomnia** collections — no decorators, annotations or running server required.
 
-It supports **Next.js** (App Router, Pages Router and Payload CMS collections), **Express**, **Fastify**, **NestJS**, **Astro** (`APIRoute`) and **GraphQL** schemas, and infers authentication (Bearer tokens, cookie sessions and per-operation GraphQL resolver guards), query parameters, request bodies and response schemas from your Zod, Joi, Yup, Valibot, TypeBox and JSON Schema validators, DTOs, Mongoose models, TypeScript types or simply from your handlers.
+It supports **Next.js** (App Router, Pages Router and Payload CMS collections), **Express**, **Fastify**, **NestJS**, **Astro** (`APIRoute`) and **GraphQL** schemas, and infers authentication (Bearer tokens, cookie sessions and per-operation GraphQL resolver guards), query parameters, request bodies and response schemas from your Zod, Joi, Yup, Valibot, TypeBox, `fluent-json-schema` and JSON Schema validators, DTOs, Mongoose models, TypeScript types or simply from your handlers.
 
 [Leer en español](./README.es.md)
 
@@ -19,6 +19,14 @@ $ npx routier export --base-url http://localhost:3000
 ◆  Written routier-exports/routier-postman.json
 ◆  Written routier-exports/routier-insomnia.json
 ```
+
+### Highlights
+
+- **Zero execution**: 100% static TypeScript & JavaScript analysis — never imports, evaluates or starts your server.
+- **OpenAPI 3 as single source of truth**: Postman and Insomnia collections are derived from the generated OpenAPI document.
+- **Validation-ready examples**: generated request bodies and query parameters follow `min`/`max`, regex, format, enum and decorator rules.
+- **Contract diffing & CI**: built-in `routier diff` and composite GitHub Action (`FHX23/Routier`) catch breaking API changes in pull requests.
+- **Lightweight footprint**: only 5 runtime dependencies, Node.js `>=22.12`.
 
 ## Contents
 
@@ -84,7 +92,7 @@ The framework is detected from your `package.json`. Use `--framework` to force o
 | **NestJS** | `@Controller` + `@Get/@Post/…`, `setGlobalPrefix` (also from `ConfigService.get(key, defaultValue)`, config defaults and `exclude`), URI versioning and `@Version` | `@UseGuards(AuthGuard)` (including `OptionalJwtAuthGuard` as optional bearer security, prioritized before `@ApiBearerAuth`), `@ApiBearerAuth`, `@Public()` opt-out, `applyDecorators(...)` composite decorators, `consumer.apply(AuthMiddleware).forRoutes(...)`, `@Headers('x')` | `@Query('x')` (preserving types, optionality and `Parse*Pipe`), `@Query() dto`, `@Query() query` followed into services | `@Body() dto` (`POST`, `PUT`, `PATCH`, `DELETE`) with class-validator DTOs, `PartialType`/`PickType`/`OmitType`, `ZodValidationPipe`, `FileInterceptor` uploads | `@Api*Response` / `@ApiResponse`, `@HttpCode` (including `301`/`302`/`303`/`307`/`308`), controller and 1-hop service return types (`Promise<Dto>`) |
 | **GraphQL** | `.graphql` / `.gql` files and static `gql` / `typeDefs` templates, `extend type`, custom root types | endpoint-level auth plus per-operation resolver HOF wrappers (`requireAuth`, `requireRole`…) and inline context guards | — | variables generated for scalars, enums and input objects | selection sets built from schema return types |
 
-Zod support covers Zod 3 and 4 (including named imports such as `import { object, string } from 'zod'`): nested objects, arrays, enums (including 2-arg `z.enum(..., { error })`), literals, unions (including 2-arg `z.union(..., { error })`), records, `z.email()`/`z.uuid()`/`z.url()`, `.optional()`, `.nullable()`, `.nullish()`, `.default()`, `.extend()`, `.pick()`, `.omit()`, `.partial()`, imported numeric constants in `.min()`/`.max()`, nested generics (`<Record<string, unknown>>`), and schemas imported from other files (relative paths, `tsconfig.json` `paths`/`baseUrl` aliases and `@/`). Joi (`Joi.object<T>().keys(...)`, `.valid(...CONST_ARRAY)` spreads, destructured `body`/`query`), Yup (`yup.object({...})`, named imports and `InferType<typeof schema>`), Valibot (`v.object({...})`, `v.pipe(...)`, `v.parse(...)` and `v.InferInput<typeof schema>`) and TypeBox (`Type.Object(...)`, `Type.Intersect(...)`, `Static<typeof schema>`) and `fluent-json-schema` (`S.object().prop(...)`) are interpreted too, as are TypeScript types such as `Partial<Omit<T, 'id'>>`, `z.infer<typeof schema>`, and Prisma enums (both const enums and `prisma/schema.prisma` fallback for `@prisma/client` imports). Deeply nested or self-referencing object/array schemas stop cleanly with valid non-null fallbacks at maximum depth. In monorepos whose root `package.json` omits `name`/`version`, exported OpenAPI metadata falls back to the scanned subproject's `package.json`.
+Zod support covers Zod 3 and 4 (including named imports such as `import { object, string } from 'zod'`): nested objects, arrays, enums (including 2-arg `z.enum(..., { error })`), literals, unions (including 2-arg `z.union(..., { error })`), records, `z.email()`/`z.uuid()`/`z.url()`, `.optional()`, `.nullable()`, `.nullish()`, `.default()`, `.extend()`, `.pick()`, `.omit()`, `.partial()`, imported numeric constants in `.min()`/`.max()`, nested generics (`<Record<string, unknown>>`), and schemas imported from other files (relative paths, `tsconfig.json` `paths`/`baseUrl` aliases and `@/`). Joi (`Joi.object<T>().keys(...)`, `.valid(...CONST_ARRAY)` spreads, destructured `body`/`query`), Yup (`yup.object({...})`, named imports and `InferType<typeof schema>`), Valibot (`v.object({...})`, `v.pipe(...)`, `v.parse(...)` and `v.InferInput<typeof schema>`), TypeBox (`Type.Object(...)`, `Type.Intersect(...)`, `Static<typeof schema>`) and `fluent-json-schema` (`S.object().prop(...)`) are interpreted too, as are TypeScript types such as `Partial<Omit<T, 'id'>>`, `z.infer<typeof schema>`, and Prisma enums (both const enums and `prisma/schema.prisma` fallback for `@prisma/client` imports). Deeply nested or self-referencing object/array schemas stop cleanly with valid non-null fallbacks at maximum depth. In monorepos whose root `package.json` omits `name`/`version`, exported OpenAPI metadata falls back to the scanned subproject's `package.json`.
 
 Example bodies respect the validations Routier finds (`min`/`max`, numeric underscore separators like `10_000_000`, regular expressions, formats, enums, defaults and `@ApiProperty({ example })`, plus class-validator decorators such as `@Min`, `@Matches`, `@IsIn`, `@ArrayMaxSize`, `@IsHexadecimal`, `@Equals` and `{ each: true }`), so the generated requests pass the server's validation without editing: for example, a Chilean RUT pattern produces `1.111.111-1` and `price: z.number().min(100)` produces `100`. Allow-lists checked in the handler (`if (!PLANS.includes(plan))`) are documented as enums too.
 
@@ -246,7 +254,7 @@ Routier reads your code statically and never executes it, so it only sees what i
 
 - Frameworks outside the five supported adapters (Next.js, Express, Fastify, NestJS, Astro) — such as Hono, Koa, Nuxt or SvelteKit — are skipped cleanly when declared in `package.json`. Next.js Server Actions (`"use server"`) and WebSocket gateways are also out of scope.
 - Routes whose paths are built at runtime (`app.get(prefix + '/x')`, route tables loaded from other modules or generated dynamically) are skipped. Literal arrays walked with `forEach` and Payload CMS collections declared in `payload.config.*` are supported.
-- Validation libraries other than Zod, Joi, Yup, Valibot, TypeBox, class-validator and JSON Schema (for example ArkType or Superstruct) are not interpreted directly; Routier then falls back to TypeScript return types on imperative validators, Mongoose schemas or the fields your handler reads.
+- Validation libraries other than Zod, Joi, Yup, Valibot, TypeBox, `fluent-json-schema`, class-validator and JSON Schema (for example ArkType or Superstruct) are not interpreted directly; Routier then falls back to TypeScript return types on imperative validators, Mongoose schemas or the fields your handler reads.
 - GraphQL operations are read from SDL (with endpoint-level and resolver HOF/inline auth). Code-first schemas (NestJS `@Resolver`, Pothos, TypeGraphQL…) are not inferred unless a `.graphql` file or static `gql` template is present.
 - Example values satisfy the declared validations but are not real data: IDs of existing records, unique values and cross-field `refine()` / `superRefine()` rules still need to be filled in by hand.
 
@@ -254,16 +262,14 @@ If Routier misses a pattern you use, please [open an issue](https://github.com/F
 
 ## Roadmap
 
-- [x] Next.js App Router, Pages Router and Payload CMS collections
-- [x] GraphQL schemas (SDL) and per-operation resolver auth
-- [x] OpenAPI 3, Postman and Insomnia exporters
-- [x] `routier.json` configuration
-- [x] Auth, headers, query params and Zod body inference
-- [x] Express, Fastify, NestJS and Astro
-- [x] Joi and TypeBox schemas, cookie sessions, Mongoose models and bodies without validation libraries
-- [x] Yup and Valibot schemas
-- [x] Response schemas
-- [x] GitHub Action that keeps collections up to date and reports API changes in pull requests
+Core REST, GraphQL, diffing, schema inference and CI support shipped in **v1.0.0** (see [CHANGELOG.md](./CHANGELOG.md)). Next milestones focus on deeper static resolution and additional protocols:
+
+- [ ] Static resolution of template-interpolated GraphQL SDL modules (`${...}`)
+- [ ] Cross-file Express factory / DI router prefix tracing (`createApp({ router })`)
+- [ ] Additional framework adapters (Hono, SvelteKit, Koa)
+- [ ] AsyncAPI export for WebSockets and Socket.IO gateways
+- [ ] Optional inventory-only mode for Next.js Server Actions (`"use server"`)
+- [ ] Cross-field example heuristics (matching confirmation fields and numeric ranges)
 
 ## Contributing
 
