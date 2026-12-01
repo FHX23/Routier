@@ -17,6 +17,10 @@ updates:
         update-types: [minor, patch]
       dev-dependencies:
         dependency-type: development
+    ignore:
+      # Keep @types/node aligned with engines.node (>=22.12) so TS catches Node >22 APIs.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     target-branch: dev
